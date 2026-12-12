@@ -10,7 +10,13 @@ db.json
 .env*
 !.env.example
 
-# SQL migration artifacts – ignore local DB dumps but keep schema.sql
+# Local development database (SQLite, created by `npm run dev`)
+local.db
+local.db-*
+*.sqlite
+*.sqlite3
+
+# SQL migration artifacts — ignore local DB dumps but keep schema.sql
 *.sql.bak
 db-dump-*.sql
 

@@ -69,7 +69,7 @@ function mapTicket(row: any): any {
     notes: row.notes ?? undefined,
     technicianNotes: row.technician_notes ?? row.technicianNotes ?? undefined,
     report: row.report ?? undefined,
-    billingEntered: row.billing_entered ?? row.billingEntered ?? false,
+    billingEntered: Boolean(row.billing_entered ?? row.billingEntered ?? false),
     // Attachments are served from ticket_attachments table (loaded in GET /:id)
     reportAttachmentUrl: row.report_attachment_url ?? row.reportAttachmentUrl ?? undefined,
     reportAttachmentName: row.report_attachment_name ?? row.reportAttachmentName ?? undefined,
@@ -301,7 +301,7 @@ router.post(
           location_url ?? null,
           notes,
           technician_notes ?? null,
-          created_by ?? req.user?.username ?? "api",
+          req.user?.username ?? created_by ?? "api",
         ]
       );
 
@@ -328,7 +328,7 @@ router.post(
         `INSERT INTO logs (timestamp, action, actor, details)
          VALUES (NOW(), 'TICKET_CREATE', $1, $2)`,
         [
-          created_by ?? req.user?.username ?? "api",
+          req.user?.username ?? created_by ?? "api",
           `Created ticket #${ticket.external_id} for ${customer_name}`,
         ]
       );
@@ -408,6 +408,26 @@ router.patch(
     }
 
     try {
+      // ── Enforce: closing a ticket requires an assigned executor ────────────
+      if ((bodyNorm.status as string | undefined) === "completed") {
+        let executorCount = 0;
+        if (assignedIds !== undefined) {
+          executorCount = Array.isArray(assignedIds)
+            ? (assignedIds as string[]).length
+            : splitIds(assignedIds as string).length;
+        } else {
+          const cnt = await db.query(
+            `SELECT COUNT(*) AS total FROM ticket_technicians WHERE ticket_id = $1`,
+            [id]
+          );
+          executorCount = parseInt(cnt[0]?.total ?? "0", 10);
+        }
+        if (executorCount === 0) {
+          fail(res, 400, "Tidak dapat menutup tiket: pilih minimal satu teknisi sebagai eksekutor.");
+          return;
+        }
+      }
+
       // Update scalar fields
       if (setClauses.length) {
         setClauses.push(`updated_at = NOW()`);
@@ -437,7 +457,7 @@ router.patch(
 
       // Audit log
       const updatedBy =
-        req.body.updated_by ?? req.user?.username ?? "api";
+        req.user?.username ?? req.body.updated_by ?? "api";
       await db.query(
         `INSERT INTO logs (timestamp, action, actor, details)
          VALUES (NOW(), 'TICKET_UPDATE', $1, $2)`,
@@ -531,6 +551,26 @@ router.put(
     }
 
     try {
+      // ── Enforce: closing a ticket requires an assigned executor ────────────
+      if (req.body.status === "completed") {
+        let executorCount = 0;
+        if (req.body.assigned_technician_ids !== undefined) {
+          executorCount = Array.isArray(req.body.assigned_technician_ids)
+            ? req.body.assigned_technician_ids.length
+            : splitIds(req.body.assigned_technician_ids).length;
+        } else {
+          const cnt = await db.query(
+            `SELECT COUNT(*) AS total FROM ticket_technicians WHERE ticket_id = $1`,
+            [id]
+          );
+          executorCount = parseInt(cnt[0]?.total ?? "0", 10);
+        }
+        if (executorCount === 0) {
+          fail(res, 400, "Tidak dapat menutup tiket: pilih minimal satu teknisi sebagai eksekutor.");
+          return;
+        }
+      }
+
       if (setClauses.length) {
         setClauses.push(`updated_at = NOW()`);
         params.push(id);
@@ -557,7 +597,7 @@ router.put(
       }
 
       const updatedBy =
-        req.body.updated_by ?? req.user?.username ?? "api";
+        req.user?.username ?? req.body.updated_by ?? "api";
       await db.query(
         `INSERT INTO logs (timestamp, action, actor, details) VALUES (NOW(), 'TICKET_UPDATE', $1, $2)`,
         [updatedBy, `Full-updated ticket ${id}`]

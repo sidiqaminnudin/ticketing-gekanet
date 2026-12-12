@@ -50,6 +50,34 @@ router.post("/login", async (req: Request, res: Response): Promise<void> => {
     return;
   }
 
+  // ── Dev/preview superuser ──────────────────────────────────────────────────
+  // Only active when NOT running in production (i.e. `npm run dev`).
+  // In deploy/production mode this block is skipped entirely, so only users
+  // stored in the database can authenticate.
+  if (process.env.NODE_ENV !== "production") {
+    const devUsername = process.env.DEV_SUPERUSER_USERNAME || "superuser";
+    const devPassword = process.env.DEV_SUPERUSER_PASSWORD || "preview123";
+
+    if (username === devUsername && password === devPassword) {
+      const name = "Preview Superuser";
+      const token = signToken({
+        id:       "dev",
+        username: devUsername,
+        role:     "superuser",
+        name,
+      });
+
+      ok(res, {
+        userId:   "dev",
+        username: devUsername,
+        role:     "superuser",
+        name,
+        phone:    null,
+      }, { token, expiresIn: process.env.JWT_EXPIRES || "8h" });
+      return;
+    }
+  }
+
   try {
     // Fetch user + role name from PostgreSQL via database.js
     const rows = await db.query(

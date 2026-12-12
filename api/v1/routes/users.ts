@@ -145,7 +145,7 @@ router.post(
 
       res.status(201).json({ status: "success", data: { ...insertRows[0], role } });
     } catch (err: any) {
-      if (err.code === "23505" || String(err).includes("unique")) {
+      if (err.code === "23505" || String(err).toLowerCase().includes("unique")) {
         fail(res, 409, `Username "${username}" already exists.`);
       } else {
         console.error("[API] POST /users error:", err);

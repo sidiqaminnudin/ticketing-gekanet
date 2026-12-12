@@ -1,13 +1,19 @@
 /**
  * database.js
  * ============
- * SQL connection pool that replaces the JSON flat-file database (db.json).
+ * SQL connection layer that replaces the JSON flat-file database (db.json).
  *
- * Supports both MySQL/MariaDB (mysql2) and PostgreSQL (pg).
- * The driver is selected via the DB_DRIVER environment variable.
+ * Supports three drivers, selected via the DB_DRIVER environment variable:
+ *   - sqlite  → built-in local file DB (default for development, no server)
+ *   - pg      → PostgreSQL  (recommended for deploy/production)
+ *   - mysql2  → MySQL/MariaDB (alternative deploy target)
+ *
+ * When NODE_ENV is NOT "production" the default driver is "sqlite" so the app
+ * runs locally with zero external setup. Set DB_DRIVER explicitly to override.
  *
  * Environment variables (.env):
- *   DB_DRIVER     = mysql2 | pg          (default: mysql2)
+ *   DB_DRIVER     = sqlite | pg | mysql2   (default: sqlite in dev, pg in prod)
+ *   DB_FILE       = ./local.db             (sqlite only)
  *   DB_HOST       = 127.0.0.1
  *   DB_PORT       = 3306 | 5432
  *   DB_USER       = root | postgres
@@ -54,7 +60,18 @@ function loadEnv(filePath = path.join(__dirname, ".env")) {
 loadEnv();
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-const DRIVER    = (process.env.DB_DRIVER   || "mysql2").toLowerCase();
+// Driver selection:
+//   - "sqlite" → built-in local database file (no server needed) — used for
+//                local development / `npm run dev` by default.
+//   - "pg"     → PostgreSQL  (recommended for deploy/production)
+//   - "mysql2" → MySQL / MariaDB (alternative deploy target)
+//
+// In development (NODE_ENV !== "production") the default is "sqlite" so the app
+// works out-of-the-box. In production the default is "pg" and MUST be configured
+// through environment variables (.env / deployment secrets).
+const NODE_ENV  = process.env.NODE_ENV || "development";
+const DRIVER    = (process.env.DB_DRIVER ||
+                   (NODE_ENV === "production" ? "pg" : "sqlite")).toLowerCase();
 const DB_HOST   =  process.env.DB_HOST     || "127.0.0.1";
 const DB_PORT   =  parseInt(process.env.DB_PORT || (DRIVER === "pg" ? "5432" : "3306"), 10);
 const DB_USER   =  process.env.DB_USER     || (DRIVER === "pg" ? "postgres" : "root");
@@ -63,17 +80,222 @@ const DB_NAME   =  process.env.DB_NAME     || "ticketing_gekanet";
 const POOL_MIN  =  parseInt(process.env.DB_POOL_MIN || "2",  10);
 const POOL_MAX  =  parseInt(process.env.DB_POOL_MAX || "10", 10);
 
+// Local SQLite file (only used when DRIVER === "sqlite"). Never commit this file.
+const SQLITE_FILE = process.env.DB_FILE ||
+                    process.env.DB_SQLITE_FILE ||
+                    path.join(__dirname, "local.db");
+
 // ─── Driver-specific SQL fragments ───────────────────────────────────────────
-// GROUP_CONCAT (MySQL) vs STRING_AGG (PostgreSQL)
+// GROUP_CONCAT (MySQL/SQLite) vs STRING_AGG (PostgreSQL)
 const SQL_GROUP_CONCAT = DRIVER === "pg"
   ? "STRING_AGG(tt.user_id::TEXT, ',')"
-  : "GROUP_CONCAT(tt.user_id)";
+  : DRIVER === "sqlite"
+    ? "group_concat(tt.user_id, ',')"
+    : "GROUP_CONCAT(tt.user_id)";
 
 // INSERT OR IGNORE duplicate rows
 const SQL_INSERT_OR_IGNORE = (table, cols, placeholders) =>
   DRIVER === "pg"
     ? `INSERT INTO ${table} (${cols}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`
-    : `INSERT IGNORE INTO ${table} (${cols}) VALUES (${placeholders})`;
+    : DRIVER === "sqlite"
+      ? `INSERT INTO ${table} (${cols}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`
+      : `INSERT IGNORE INTO ${table} (${cols}) VALUES (${placeholders})`;
+
+// ─── SQLite driver (local development) ───────────────────────────────────────
+// Uses Node's built-in `node:sqlite` module (no extra npm dependency and no
+// external database server). The DB file is created on first use and keeps all
+// data local to this machine. It is excluded via .gitignore.
+let _sqlite = null;
+
+function getSqlite() {
+  if (_sqlite) return _sqlite;
+
+  const { DatabaseSync } = _require("node:sqlite");
+  _sqlite = new DatabaseSync(SQLITE_FILE);
+  initSqliteSchema(_sqlite);
+  return _sqlite;
+}
+
+function initSqliteSchema(db) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS roles (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      name        TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL DEFAULT '',
+      created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      username      TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role_id       INTEGER NOT NULL,
+      name          TEXT NOT NULL,
+      phone         TEXT NULL DEFAULT NULL,
+      is_active     INTEGER NOT NULL DEFAULT 1,
+      created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS tickets (
+      id               INTEGER PRIMARY KEY AUTOINCREMENT,
+      external_id      INTEGER GENERATED ALWAYS AS (id) VIRTUAL,
+      created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      completed_at     TEXT NULL DEFAULT NULL,
+      type             TEXT NOT NULL DEFAULT 'maintenance',
+      status           TEXT NOT NULL DEFAULT 'open',
+      customer_name    TEXT NOT NULL DEFAULT '',
+      address          TEXT NOT NULL DEFAULT '',
+      location_url     TEXT NULL DEFAULT NULL,
+      phone            TEXT NOT NULL DEFAULT '',
+      issue            TEXT NULL DEFAULT NULL,
+      package_name     TEXT NULL DEFAULT NULL,
+      notes            TEXT NULL DEFAULT NULL,
+      report           TEXT NULL DEFAULT NULL,
+      technician_notes TEXT NULL DEFAULT NULL,
+      billing_entered  INTEGER NOT NULL DEFAULT 0,
+      created_by       TEXT NOT NULL DEFAULT 'system'
+    );
+
+    CREATE TABLE IF NOT EXISTS ticket_technicians (
+      ticket_id   INTEGER NOT NULL,
+      user_id     INTEGER NOT NULL,
+      assigned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (ticket_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS ticket_attachments (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id     INTEGER NOT NULL,
+      url           TEXT NOT NULL,
+      original_name TEXT NOT NULL DEFAULT '',
+      mime_type     TEXT NOT NULL DEFAULT '',
+      created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key         TEXT PRIMARY KEY,
+      value       TEXT NOT NULL DEFAULT '',
+      description TEXT NULL DEFAULT NULL,
+      updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS logs (
+      id        INTEGER PRIMARY KEY AUTOINCREMENT,
+      timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      action    TEXT NOT NULL,
+      actor     TEXT NOT NULL DEFAULT 'System',
+      details   TEXT NOT NULL DEFAULT ''
+    );
+  `);
+
+  seedSqlite(db);
+}
+
+function seedSqlite(db) {
+  // Seed roles (IDs match the migration mapping in migrate-data.js)
+  const roleCount = db.prepare("SELECT COUNT(*) AS c FROM roles").get().c;
+  if (!roleCount) {
+    db.exec(`
+      INSERT INTO roles (id, name, description) VALUES
+        (1, 'admin',      'Admin / CS – manages tickets and users'),
+        (2, 'technician', 'Field technician – handles assigned tickets'),
+        (3, 'vendor',     'Vendor / external contractor – handles assigned tickets'),
+        (4, 'supervisor', 'Supervisor / NOC – monitors all activity'),
+        (5, 'superuser',  'Super-user – full system access');
+    `);
+  }
+
+  // Seed default users (plain-text passwords — dev only)
+  const userCount = db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
+  if (!userCount) {
+    const insertUser = db.prepare(
+      `INSERT INTO users (username, password_hash, role_id, name, phone)
+       VALUES (?, ?, ?, ?, ?)`
+    );
+    const seedUsers = [
+      ["admin",      "password", 1, "Admin User",      null],
+      ["tech1",      "password", 2, "Budi Technician", null],
+      ["tech2",      "password", 2, "Andi Technician", null],
+      ["vendor1",    "password", 3, "Vendor Lapangan", null],
+      ["pengawas",   "password", 4, "Siti Pengawas",   null],
+      ["superuser",  "password", 5, "Super User",      null],
+      ["superadmin", "password", 5, "Super Admin",     null],
+    ];
+    for (const row of seedUsers) insertUser.run(...row);
+  }
+
+  // Seed default settings (key-value)
+  const settingCount = db.prepare("SELECT COUNT(*) AS c FROM settings").get().c;
+  if (!settingCount) {
+    const defaults = getDefaultSettings();
+    const insertSetting = db.prepare(
+      `INSERT INTO settings (key, value, description) VALUES (?, ?, ?)`
+    );
+    const rows = [
+      ["whatsapp_group",        defaults.whatsappGroup,        "WhatsApp group link or number for notifications"],
+      ["template_installation", defaults.templateInstallation, "WA message template for installation tickets"],
+      ["template_maintenance",  defaults.templateMaintenance,  "WA message template for maintenance tickets"],
+      ["template_dismantle",    defaults.templateDismantle,    "WA message template for dismantle tickets"],
+      ["template_closed",       defaults.templateClosed,       "WA message template for closed tickets"],
+      ["media_retention_days",  "60",                          "Number of days to retain uploaded media files"],
+    ];
+    for (const row of rows) insertSetting.run(...row);
+  }
+}
+
+/** Rewrite common PostgreSQL constructs into SQLite-compatible SQL. */
+function translateSqlForSqlite(sql) {
+  return sql
+    .replace(/::\s*[A-Za-z_]+/g, "")                 // strip casts: ::TEXT, ::INTEGER
+    .replace(/\bSTRING_AGG\s*\(/gi, "group_concat(") // STRING_AGG → group_concat
+    .replace(/\bNOW\s*\(\s*\)/gi, "CURRENT_TIMESTAMP")
+    .replace(/\bILIKE\b/gi, "LIKE");                 // LIKE is case-insensitive (ASCII) in SQLite
+}
+
+/** Convert $1, $2, … placeholders to positional "?" for node:sqlite. */
+function bindSqliteParams(sql, params) {
+  const order = [];
+  const text = sql.replace(/\$(\d+)/g, (_m, n) => {
+    order.push(Number(n));
+    return "?";
+  });
+  if (!order.length) return { text, params };
+  return { text, params: order.map((n) => params[n - 1]) };
+}
+
+/** node:sqlite only accepts string/number/bigint/null/buffer bind values. */
+function sanitizeSqliteParams(params) {
+  return params.map((v) => {
+    if (typeof v === "boolean") return v ? 1 : 0;
+    if (v instanceof Date) return v.toISOString();
+    if (v === undefined) return null;
+    return v;
+  });
+}
+
+async function sqliteQuery(sql, params = []) {
+  const db = getSqlite();
+  const translated = translateSqlForSqlite(sql);
+  const bound = bindSqliteParams(translated, params);
+  const text = bound.text;
+  const values = sanitizeSqliteParams(bound.params);
+
+  const prepared = db.prepare(text);
+  const returnsRows = /^\s*(SELECT|WITH|PRAGMA)\b/i.test(text) || /\bRETURNING\b/i.test(text);
+
+  if (returnsRows) {
+    return prepared.all(...values);
+  }
+
+  const info = prepared.run(...values);
+  return {
+    affectedRows: info.changes,
+    rowCount: info.changes,
+    lastInsertRowid: info.lastInsertRowid,
+  };
+}
 
 // ─── Pool singleton ───────────────────────────────────────────────────────────
 let _pool = null;
@@ -126,6 +348,10 @@ function getPool() {
  * @returns {Promise<any[]>} – Array of result rows
  */
 async function query(sql, params = []) {
+  if (DRIVER === "sqlite") {
+    return sqliteQuery(sql, params);
+  }
+
   const pool = getPool();
 
   if (DRIVER === "pg") {
@@ -145,6 +371,19 @@ async function query(sql, params = []) {
  * @returns {Promise<T>}
  */
 async function transaction(fn) {
+  if (DRIVER === "sqlite") {
+    const db = getSqlite();
+    db.exec("BEGIN");
+    try {
+      const result = await fn(sqliteQuery);
+      db.exec("COMMIT");
+      return result;
+    } catch (err) {
+      db.exec("ROLLBACK");
+      throw err;
+    }
+  }
+
   const pool = getPool();
 
   if (DRIVER === "pg") {
@@ -661,6 +900,13 @@ async function ping() {
 
 // ─── Graceful shutdown ────────────────────────────────────────────────────────
 async function close() {
+  if (DRIVER === "sqlite") {
+    if (_sqlite) {
+      try { _sqlite.close(); } catch { /* already closed */ }
+      _sqlite = null;
+    }
+    return;
+  }
   if (!_pool) return;
   await _pool.end();
   _pool = null;

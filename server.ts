@@ -91,6 +91,8 @@ let waQrDataUrl: string | null = null;
 let waInfo: { pushname?: string; wid?: string } = {};
 let waGroupsCache: { id: string; name: string; participants: number }[] = [];
 let waGroupsCachedAt: number = 0;
+let waLastQrLogAt: number = 0;
+let waInitializing: boolean = false;
 
 const waClient = new Client({
   authStrategy: new LocalAuth({ dataPath: path.join(process.cwd(), ".wwebjs_auth") }),
@@ -112,7 +114,12 @@ const waClient = new Client({
 });
 
 waClient.on("qr", async (qr: string) => {
-  console.log("[WhatsApp] QR Code received – scan to connect.");
+  // Log at most once every 30s — whatsapp-web.js can emit QR repeatedly.
+  const now = Date.now();
+  if (now - waLastQrLogAt > 30000) {
+    console.log("[WhatsApp] QR Code received – scan to connect.");
+    waLastQrLogAt = now;
+  }
   waStatus = "QR_READY";
   try {
     waQrDataUrl = await qrcode.toDataURL(qr);
@@ -169,8 +176,7 @@ waClient.on("disconnected", (reason: string) => {
   addLog("WA_DISCONNECTED", "System", `WhatsApp disconnected: ${reason}`);
   // Auto-reinitialize after 10 seconds
   setTimeout(() => {
-    waStatus = "INITIALIZING";
-    waClient.initialize().catch(console.error);
+    startWAClient();
   }, 10000);
 });
 
@@ -202,17 +208,32 @@ async function sendWhatsApp(to: string, message: string) {
   }
 }
 
-// Initialize WA client
+// Initialize WA client (guarded so repeated triggers can't stack)
+function startWAClient() {
+  if (waInitializing || waStatus === "CONNECTED") return;
+  waInitializing = true;
+  waStatus = "INITIALIZING";
+  waClient.initialize()
+    .catch((err: unknown) => {
+      console.error("[WhatsApp] Initialization error:", err);
+      waStatus = "DISCONNECTED";
+    })
+    .finally(() => {
+      waInitializing = false;
+    });
+}
+
 console.log("[WhatsApp] Initializing client...");
-waClient.initialize().catch((err: unknown) => {
-  console.error("[WhatsApp] Initialization error:", err);
-  waStatus = "DISCONNECTED";
-});
+startWAClient();
 
 // ─── Message Template Helper ───────────────────────────────────────────────────
 function formatMessage(template: string, ticket: any, db: any, origin?: string) {
   const typeLabel = ticket.type === "maintenance" ? "Maintenance" : ticket.type === "dismantle" ? "Dismantle / Pelepasan" : "Pemasangan Baru";
-  const detailLabel = ticket.type === "maintenance" ? `Kendala: ${ticket.issue}` : ticket.type === "dismantle" ? `Alasan: ${ticket.issue}` : `Paket: ${ticket.package}`;
+  // The templates already contain labels ("Paket:", "Kendala:", "Alasan:"),
+  // so {detail} must be the raw value only to avoid duplicated prefixes.
+  const detailLabel = ticket.type === "maintenance" || ticket.type === "dismantle"
+    ? (ticket.issue || "")
+    : (ticket.package || "");
   const locationMsg = ticket.locationUrl ? `\nLokasi: ${ticket.locationUrl}` : "";
   
   // Use displayId for both display and link so they match
@@ -646,7 +667,7 @@ app.post("/api/whatsapp/restart", async (req, res) => {
     waInfo = {};
     await waClient.destroy();
     setTimeout(() => {
-      waClient.initialize().catch(console.error);
+      startWAClient();
     }, 2000);
     addLog("WA_RESTART", "System", "WhatsApp client restarted");
     res.json({ success: true, message: "WhatsApp client restarting..." });

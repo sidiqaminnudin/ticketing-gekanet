@@ -33,38 +33,41 @@ router.get(
       let p = 1;
 
       if (req.query.actor) {
-        filters.push(`actor ILIKE $${p}`);
+        // Match either the login username or the full display name
+        filters.push(`(l.actor ILIKE $${p} OR u.name ILIKE $${p})`);
         params.push(`%${req.query.actor}%`);
         p++;
       }
       if (req.query.action) {
-        filters.push(`action = $${p}`);
+        filters.push(`l.action = $${p}`);
         params.push(req.query.action);
         p++;
       }
       if (req.query.from) {
-        filters.push(`timestamp >= $${p}`);
+        filters.push(`l.timestamp >= $${p}`);
         params.push(req.query.from);
         p++;
       }
       if (req.query.to) {
-        filters.push(`timestamp <= $${p}`);
+        filters.push(`l.timestamp <= $${p}`);
         params.push(req.query.to);
         p++;
       }
 
       const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
+      const from  = `FROM logs l LEFT JOIN users u ON u.username = l.actor`;
 
       const [rows, countRows] = await Promise.all([
         db.query(
-          `SELECT id, timestamp, action, actor, details
-           FROM logs ${where}
-           ORDER BY timestamp DESC
+          `SELECT l.id, l.timestamp, l.action, l.actor AS username,
+                  COALESCE(u.name, l.actor) AS actor, l.details
+           ${from} ${where}
+           ORDER BY l.timestamp DESC
            LIMIT $${p} OFFSET $${p + 1}`,
           [...params, limit, offset]
         ),
         db.query(
-          `SELECT COUNT(*) AS total FROM logs ${where}`,
+          `SELECT COUNT(*) AS total ${from} ${where}`,
           params
         ),
       ]);
@@ -86,8 +89,10 @@ router.get(
   async (req: AuthRequest, res: Response): Promise<void> => {
     try {
       const rows = await db.query(
-        `SELECT id, timestamp, action, actor, details
-         FROM logs ORDER BY timestamp DESC LIMIT 10000`
+        `SELECT l.id, l.timestamp, l.action,
+                COALESCE(u.name, l.actor) AS actor, l.details
+         FROM logs l LEFT JOIN users u ON u.username = l.actor
+         ORDER BY l.timestamp DESC LIMIT 10000`
       );
 
       const header = "id,timestamp,action,actor,details\n";

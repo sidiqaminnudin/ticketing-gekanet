@@ -56,6 +56,45 @@ import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings } from '.
 
 // --- Components ---
 
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo) {
+    console.error('UI Error:', error, info);
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen bg-gray-50 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white rounded-2xl border border-red-100 shadow-sm p-8 text-center">
+            <AlertCircle className="w-12 h-12 text-red-500 mx-auto mb-4" />
+            <h1 className="text-lg font-bold text-gray-900 mb-2">Terjadi kesalahan pada tampilan</h1>
+            <p className="text-sm text-gray-500 mb-4 break-words">{this.state.error.message}</p>
+            <button
+              onClick={() => { this.setState({ error: null }); window.location.reload(); }}
+              className="px-4 py-2 rounded-xl bg-blue-600 text-white text-sm font-semibold hover:bg-blue-700 transition-colors"
+            >
+              Muat ulang
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const Button = ({ className, variant = 'primary', ...props }: React.ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'outline' | 'ghost' | 'danger' }) => {
   const variants = {
     primary: 'bg-blue-600 text-white hover:bg-blue-700',
@@ -169,14 +208,25 @@ function AppShell() {
       const [ticketsRes] = await Promise.all([
         api.get<{ status: string; data: Ticket[] }>('/tickets'),
       ]);
-      setTickets(ticketsRes.data.data ?? ticketsRes.data as unknown as Ticket[]);
+      const rawTickets = (ticketsRes.data.data ?? ticketsRes.data as unknown as Ticket[]) as any[];
+      // SQL drivers return numeric ids; the UI throughout expects strings.
+      setTickets(rawTickets.map((t) => ({
+        ...t,
+        id: String(t.id),
+        displayId: t.displayId ?? t.externalId,
+        assignedTechnicianIds: (t.assignedTechnicianIds ?? []).map((v: any) => String(v)),
+      })) as Ticket[]);
+
+      const normalizeUsers = (list: any[]): User[] =>
+        list.map((u) => ({ ...u, id: String(u.id) })) as User[];
 
       if (user.role === 'superuser' || user.role === 'admin' || user.role === 'supervisor') {
         const [usersRes, settingsRes] = await Promise.all([
           api.get<{ status: string; data: User[] }>('/users'),
           api.get<{ status: string; data: AppSettings }>('/settings'),
         ]);
-        setUsers(usersRes.data.data ?? usersRes.data as unknown as User[]);
+        const rawUsers = (usersRes.data.data ?? usersRes.data as unknown as User[]) as any[];
+        setUsers(normalizeUsers(rawUsers));
         const smap = (settingsRes.data.data as any)?.map ?? {};
         setSettings({
           whatsappGroup: smap.whatsapp_group ?? '',
@@ -189,7 +239,8 @@ function AppShell() {
       } else {
         // Technicians / vendors only need the worker list for name resolution
         const techRes = await api.get<{ status: string; data: User[] }>('/users/technicians');
-        setUsers(techRes.data.data ?? techRes.data as unknown as User[]);
+        const rawTechs = (techRes.data.data ?? techRes.data as unknown as User[]) as any[];
+        setUsers(normalizeUsers(rawTechs));
         setSettings(null);
       }
     } catch (err) {
@@ -894,6 +945,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     
     // Check ref synchronously to prevent race conditions
     if (!selectedTicket || isUpdatingTicketRef.current) return;
+
+    // Rule: a ticket may only be closed when an executor (technician) is assigned.
+    if (ticketModalMode === 'action' && report.status === 'completed' && report.assignedTechnicianIds.length === 0) {
+      alert('Tidak dapat menutup tiket: pilih minimal satu teknisi sebagai eksekutor.');
+      return;
+    }
     
     // Set ref immediately (synchronous)
     isUpdatingTicketRef.current = true;
@@ -909,6 +966,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
         notes: report.notes,
         type: report.type,
         billingEntered: report.billingEntered,
+        assignedTechnicianIds: report.assignedTechnicianIds,
       } : {
         status: report.status,
         report: report.report,
@@ -1118,7 +1176,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
 
                     <div className="pt-3 border-t border-gray-50 flex justify-between items-center">
                       <div className="flex items-center gap-3">
-                        <span className="text-[10px] font-mono text-gray-400">#{ticket.id.slice(-6)}</span>
+                        <span className="text-[10px] font-mono text-gray-400">#{String(ticket.id).slice(-6)}</span>
                         {!showClosed && (
                           <button
                             onClick={(e) => handleDeleteTicket(e, ticket.id)}
@@ -1220,8 +1278,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   key={ticket.id}
                   position={coords}
                   icon={L.icon({
-                    iconUrl: ticket.status === 'completed'
-                      ? 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-green.png'
+                    iconUrl: ticket.type === 'dismantle'
+                      ? 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png'
                       : ticket.type === 'installation'
                         ? 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-blue.png'
                         : 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-orange.png',
@@ -2000,6 +2058,14 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                       <Edit3 className="w-4 h-4" />
                       Edit Data Tiket
                     </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Tipe Tiket</label>
+                      <Select value={report.type} onChange={e => setReport({ ...report, type: e.target.value as TicketType })}>
+                        <option value="installation">Pemasangan Baru</option>
+                        <option value="maintenance">Maintenance</option>
+                        <option value="dismantle">Dismantle / Pelepasan</option>
+                      </Select>
+                    </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
@@ -2015,25 +2081,122 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                       <Input required value={report.address} onChange={e => setReport({ ...report, address: e.target.value })} />
                     </div>
                     <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-1">Link Lokasi</label>
-                      <Input value={report.locationUrl} onChange={e => setReport({ ...report, locationUrl: e.target.value })} />
+                      <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center justify-between">
+                        Lokasi (Link Google Maps / Shareloc)
+                        {report.locationUrl && extractCoordinates(report.locationUrl) && (
+                          <span className="text-[10px] text-green-600 font-bold flex items-center gap-1">
+                            <CheckCircle className="w-3 h-3" />
+                            Ready
+                          </span>
+                        )}
+                      </label>
+                      <div className="flex gap-2">
+                        <div className="relative flex-1">
+                          <Input
+                            className="pr-10"
+                            value={report.locationUrl}
+                            onChange={e => setReport({ ...report, locationUrl: e.target.value })}
+                            placeholder="Tempelkan link Google Maps di sini"
+                          />
+                          {report.locationUrl && (
+                            <button
+                              type="button"
+                              onClick={() => setReport({ ...report, locationUrl: '' })}
+                              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          className="shrink-0 h-10 px-3"
+                          disabled={!report.locationUrl || isResolving}
+                          onClick={async () => {
+                            if (!report.locationUrl) return;
+                            setIsResolving(true);
+                            try {
+                              const res = await fetch(`/api/resolve-url?url=${encodeURIComponent(report.locationUrl)}`);
+                              if (res.ok) {
+                                const data = await res.json();
+                                setReport({ ...report, locationUrl: data.url });
+                              }
+                            } catch (err) {
+                              console.error(err);
+                            } finally {
+                              setIsResolving(false);
+                            }
+                          }}
+                        >
+                          {isResolving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                        </Button>
+                      </div>
+                      {report.locationUrl && !extractCoordinates(report.locationUrl) && (
+                        <div className="mt-2 p-2 bg-amber-50 rounded-lg border border-amber-100 flex items-center gap-2 text-amber-700">
+                          <AlertCircle className="w-3 h-3" />
+                          <span className="text-[10px] italic">Link tidak mengandung koordinat. Coba klik tombol "Check" di atas.</span>
+                        </div>
+                      )}
                     </div>
                     {report.type === 'installation' ? (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Paket</label>
-                        <Input value={report.package} onChange={e => setReport({ ...report, package: e.target.value })} />
+                        <Input value={report.package} onChange={e => setReport({ ...report, package: e.target.value, issue: '' })} />
                       </div>
                     ) : report.type === 'dismantle' ? (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Alasan Pelepasan</label>
-                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value })} placeholder="Contoh: Pelanggan berhenti berlangganan" />
+                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value, package: '' })} placeholder="Contoh: Pelanggan berhenti berlangganan" />
                       </div>
                     ) : (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Kendala</label>
-                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value })} />
+                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value, package: '' })} />
                       </div>
                     )}
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Teknisi yang Ditugaskan</label>
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap gap-2 min-h-[36px] p-2 border border-gray-200 rounded-lg bg-white">
+                          {report.assignedTechnicianIds.length > 0 ? (
+                            report.assignedTechnicianIds.map(id => (
+                              <span key={id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-100 text-blue-700">
+                                {workerUsers.find(t => t.id === id)?.name || 'Unknown'}
+                                <button
+                                  type="button"
+                                  onClick={() => setReport({ ...report, assignedTechnicianIds: report.assignedTechnicianIds.filter(tid => tid !== id) })}
+                                  className="ml-1 text-blue-500 hover:text-blue-800"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))
+                          ) : (
+                            <span className="text-sm text-gray-400 italic">Belum ada teknisi dipilih</span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1 max-h-[120px] overflow-y-auto border border-gray-200 rounded-lg p-2 bg-white">
+                          {workerUsers.map(tech => (
+                            <label key={tech.id} className="flex items-center gap-2 p-1.5 rounded-lg hover:bg-gray-50 cursor-pointer text-sm">
+                              <input
+                                type="checkbox"
+                                checked={report.assignedTechnicianIds.includes(tech.id)}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setReport({ ...report, assignedTechnicianIds: [...report.assignedTechnicianIds, tech.id] });
+                                  } else {
+                                    setReport({ ...report, assignedTechnicianIds: report.assignedTechnicianIds.filter(id => id !== tech.id) });
+                                  }
+                                }}
+                                className="rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                              />
+                              <span className="truncate">{tech.name}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Catatan Lapor</label>
                       <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.notes} onChange={e => setReport({ ...report, notes: e.target.value })} />
@@ -2960,6 +3123,46 @@ function UsersView({ users, onRefresh }: { users: User[]; onRefresh: () => void 
   );
 }
 
+// Renders a WhatsApp template with sample data so admins can preview the
+// message before saving. Mirrors the placeholder logic in server.ts.
+type PreviewType = 'installation' | 'maintenance' | 'dismantle' | 'closed';
+
+function formatTemplatePreview(
+  template: string,
+  type: PreviewType,
+  t: {
+    id: number;
+    customerName: string;
+    address: string;
+    phone: string;
+    package: string;
+    issue: string;
+    report: string;
+    technicianNotes: string;
+    locationUrl: string;
+    technicianName: string;
+    link: string;
+  }
+): string {
+  if (!template) return '';
+  const typeLabel = type === 'maintenance' ? 'Maintenance' : type === 'dismantle' ? 'Dismantle / Pelepasan' : 'Pemasangan Baru';
+  const detailLabel = type === 'maintenance' || type === 'dismantle' ? t.issue : t.package;
+  const locationMsg = t.locationUrl ? `\nLokasi: ${t.locationUrl}` : '';
+  return template
+    .replace(/{type}/g, typeLabel)
+    .replace(/{id}/g, String(t.id))
+    .replace(/{customerName}/g, t.customerName)
+    .replace(/{address}/g, t.address)
+    .replace(/{detail}/g, detailLabel)
+    .replace(/{location}/g, locationMsg)
+    .replace(/{report}/g, t.report)
+    .replace(/{notes}/g, t.technicianNotes)
+    .replace(/{phone}/g, t.phone)
+    .replace(/{technician}/g, t.technicianName)
+    .replace(/{media}/g, '')
+    .replace(/{link}/g, `\nLink Tiket: ${t.link}`);
+}
+
 function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
   settings: AppSettings | null;
   onRefresh: () => void;
@@ -3127,6 +3330,7 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
   });
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
+  const [previewType, setPreviewType] = useState<PreviewType>('installation');
 
   useEffect(() => {
     if (settings) {
@@ -3169,8 +3373,30 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
     }
   };
 
+  // ── Message Preview ─────────────────────────────────────────────────────────
+  const previewTemplate =
+    previewType === 'installation' ? form.templateInstallation
+    : previewType === 'maintenance' ? form.templateMaintenance
+    : previewType === 'dismantle' ? form.templateDismantle
+    : form.templateClosed;
+
+  const previewMessage = formatTemplatePreview(previewTemplate, previewType, {
+    id: 1024,
+    customerName: 'Budi Santoso',
+    address: 'Jl. Merdeka No. 10, Jakarta',
+    phone: '081234567890',
+    package: 'Paket Internet 50 Mbps',
+    issue: 'Internet terputus sejak pagi',
+    report: 'Pemasangan selesai, koneksi normal.',
+    technicianNotes: 'Gunakan kabel baru.',
+    locationUrl: 'https://maps.google.com/?q=-6.200000,106.816666',
+    technicianName: 'Andi Technician',
+    link: typeof window !== 'undefined' ? `${window.location.origin}/?ticketId=1024` : '',
+  });
+
   return (
-    <div className="space-y-6 max-w-3xl">
+    <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 items-start">
+      <div className={cn('space-y-6 min-w-0', user.role === 'superuser' ? 'xl:col-span-2' : 'xl:col-span-3')}>
       {/* ── WhatsApp Monitoring Card ────────────────────────────────────────── */}
       <Card className="overflow-visible">
         <div className="p-6 border-b border-gray-100 flex items-center gap-3">
@@ -3483,6 +3709,61 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
           </form>
         </Card>
       )}
+      </div>
+
+      {/* ── Message Preview ─────────────────────────────────────────────────── */}
+      {user.role === 'superuser' && (
+        <div className="xl:sticky xl:top-20">
+          <Card>
+            <div className="p-6 border-b border-gray-100 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-green-500 flex items-center justify-center text-white flex-shrink-0">
+                <Eye className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg font-bold text-gray-900">Pratinjau Pesan</h2>
+                <p className="text-sm text-gray-500">Contoh pesan WhatsApp yang akan dikirim</p>
+              </div>
+            </div>
+            <div className="p-6 space-y-4">
+              <div className="flex flex-wrap gap-1.5">
+                {([
+                  ['installation', 'Pemasangan'],
+                  ['maintenance', 'Maintenance'],
+                  ['dismantle', 'Dismantle'],
+                  ['closed', 'Selesai'],
+                ] as const).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setPreviewType(val)}
+                    className={cn(
+                      'px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors',
+                      previewType === val
+                        ? 'bg-green-50 text-green-700 border-green-300'
+                        : 'bg-white text-gray-500 border-gray-200 hover:bg-gray-50'
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="rounded-2xl bg-[#e5ddd5] p-3">
+                <div className="relative bg-[#dcf8c6] rounded-xl rounded-tl-sm px-3 py-2 shadow-sm">
+                  <pre className="whitespace-pre-wrap break-words text-sm text-gray-800 font-sans m-0">
+                    {previewMessage || 'Template kosong. Isi template di sebelah kiri untuk melihat pratinjau.'}
+                  </pre>
+                  <div className="text-[10px] text-gray-500 text-right mt-1">12:00 ✓✓</div>
+                </div>
+              </div>
+
+              <p className="text-xs text-gray-400 leading-relaxed">
+                Pratinjau memakai data contoh. Pesan asli memakai data tiket dan nama teknisi sebenarnya.
+              </p>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   );
 }
@@ -3491,9 +3772,11 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
 // Wraps AppShell in AuthProvider so the entire app has JWT auth context.
 export default function App() {
   return (
-    <AuthProvider>
-      <AppShell />
-    </AuthProvider>
+    <ErrorBoundary>
+      <AuthProvider>
+        <AppShell />
+      </AuthProvider>
+    </ErrorBoundary>
   );
 }
 
@@ -3508,12 +3791,21 @@ function LogsView() {
   const fetchLogs = async () => {
     setLoading(true);
     try {
-      const res = await fetch('/api/logs');
-      if (res.ok) {
-        setLogs(await res.json());
-      }
+      // Canonical audit log (v1) — `actor` is the logged-in username.
+      const res = await api.get<{ data: any[] }>('/logs', { params: { limit: 500 } });
+      const rows = (res.data as any)?.data ?? [];
+      setLogs(Array.isArray(rows) ? rows : []);
     } catch (err) {
-      console.error(err);
+      // Fallback to the legacy log store when the v1 API/DB is unavailable.
+      try {
+        const res = await fetch('/api/logs');
+        if (res.ok) {
+          const legacy = await res.json();
+          setLogs((legacy || []).map((l: any) => ({ ...l, actor: l.actor ?? l.user })));
+        }
+      } catch (fallbackErr) {
+        console.error(fallbackErr);
+      }
     } finally {
       setLoading(false);
     }
@@ -3560,9 +3852,9 @@ function LogsView() {
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2">
                         <div className="w-7 h-7 rounded-full bg-blue-50 flex items-center justify-center text-blue-600 text-[10px] font-bold">
-                          {log.user.charAt(0)}
+                          {(log.actor || '?').charAt(0).toUpperCase()}
                         </div>
-                        <span className="font-semibold text-gray-900">{log.user}</span>
+                        <span className="font-semibold text-gray-900">{log.actor || 'System'}</span>
                       </div>
                     </td>
                     <td className="px-6 py-4">
