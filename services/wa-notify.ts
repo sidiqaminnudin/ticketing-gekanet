@@ -11,13 +11,15 @@
 
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import { createRequire } from "module";
 
 // @ts-ignore – database.js has no TS declarations
 import db from "../database.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const _require = createRequire(import.meta.url);
-const UPLOADS_DIR = path.join(process.cwd(), "uploads");
+const UPLOADS_DIR = path.resolve(__dirname, "..", "uploads");
 const MAX_WA_MEDIA_BYTES = 16 * 1024 * 1024; // 16 MB
 const MAX_WA_CAPTION_LEN = 1000;
 const SHORTEN_THRESHOLD = 50;
@@ -165,22 +167,38 @@ function resolveLocalAttachment(
 ): LocalAttachment | null {
   if (!attachmentUrl) return null;
   const clean = attachmentUrl.trim();
-  if (!clean.startsWith("/uploads/")) return null;
+  if (!clean.startsWith("/uploads/")) {
+    console.warn(`[WA-notify] Skipping non-local attachment URL: ${clean}`);
+    return null;
+  }
 
-  const filename = path.basename(clean);
+  let filename = path.basename(clean);
+  try {
+    filename = decodeURIComponent(filename);
+  } catch {
+    // keep raw filename if malformed percent encoding
+  }
   if (!filename) return null;
 
   const filePath = path.join(UPLOADS_DIR, filename);
   try {
     const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_WA_MEDIA_BYTES) {
+    if (!stat.isFile() || stat.size === 0) {
+      console.warn(`[WA-notify] Attachment is empty or not a file: ${filePath}`);
+      return null;
+    }
+    if (stat.size > MAX_WA_MEDIA_BYTES) {
+      console.warn(
+        `[WA-notify] Attachment exceeds 16MB WA limit (${(stat.size / 1024 / 1024).toFixed(1)}MB): ${filePath}`
+      );
       return null;
     }
     return {
       filePath,
       originalName: (originalName || filename).trim(),
     };
-  } catch {
+  } catch (err) {
+    console.warn(`[WA-notify] Attachment file not found on disk: ${filePath}`, err);
     return null;
   }
 }
@@ -306,7 +324,9 @@ export function renderTicketTemplate(
 
 /**
  * Send a WhatsApp notification; if a local supporting file is attached,
- * send the file directly with the notification text as its caption.
+ * send the file directly with the notification text as its caption:
+ *  - Images & Videos: sent inline with caption (video falls back to document if codec fails)
+ *  - Other files (PDF, DOCX, XLSX, ZIP, TXT, audio, etc.): sent as document with caption
  */
 async function sendNotification(
   groupId: string,
@@ -325,28 +345,51 @@ async function sendNotification(
     try {
       const { MessageMedia } = _require("whatsapp-web.js");
       const media = MessageMedia.fromFilePath(attachment.filePath);
+      if (!media.mimetype) {
+        media.mimetype = "application/octet-stream";
+      }
       if (attachment.originalName) {
         media.filename = attachment.originalName;
       }
 
-      const isImage =
-        typeof media.mimetype === "string" &&
-        /^image\/(jpeg|jpg|png|webp|gif)$/i.test(media.mimetype);
+      const isImage = /^image\/(jpeg|jpg|png|webp|gif)$/i.test(media.mimetype);
+      const isVideo = /^video\/(mp4|webm|3gpp|quicktime)$/i.test(media.mimetype);
+      const sendInline = isImage || isVideo;
 
-      // Images render inline; PDFs, docs, archives, videos, etc. are sent as documents
-      // so WhatsApp delivers all file types reliably with the notification as caption.
-      const sendOpts: Record<string, unknown> = {
-        sendMediaAsDocument: !isImage,
+      const sendWithMode = async (asDocument: boolean) => {
+        const sendOpts: Record<string, unknown> = {
+          sendMediaAsDocument: asDocument,
+          sendSeen: false,
+        };
+
+        if (message.length <= MAX_WA_CAPTION_LEN) {
+          sendOpts.caption = message;
+          await _client.sendMessage(chatId, media, sendOpts);
+        } else {
+          sendOpts.caption = `📎 ${attachment.originalName}`;
+          await _client.sendMessage(chatId, media, sendOpts);
+          await _client.sendMessage(chatId, message, { sendSeen: false });
+        }
       };
 
-      if (message.length <= MAX_WA_CAPTION_LEN) {
-        sendOpts.caption = message;
-        await _client.sendMessage(chatId, media, sendOpts);
-      } else {
-        // Caption exceeds WA limit: send file with filename caption, then full text
-        sendOpts.caption = `📎 ${attachment.originalName}`;
-        await _client.sendMessage(chatId, media, sendOpts);
-        await _client.sendMessage(chatId, message);
+      console.log(
+        `[WA-notify] Sending ${sendInline ? (isVideo ? "video" : "image") : "document"} "${attachment.originalName}" (${media.mimetype}) with caption to ${chatId}`
+      );
+
+      try {
+        await sendWithMode(!sendInline);
+      } catch (inlineErr) {
+        // If inline video/image fails (e.g. unsupported video codec in headless Chromium),
+        // retry as document with caption before falling back to plain text.
+        if (sendInline) {
+          console.warn(
+            `[WA-notify] Inline media send failed for "${attachment.originalName}", retrying as document:`,
+            inlineErr
+          );
+          await sendWithMode(true);
+        } else {
+          throw inlineErr;
+        }
       }
       return;
     } catch (mediaErr) {
@@ -357,12 +400,12 @@ async function sendNotification(
       const fallbackMsg = fallbackUrl
         ? `${message}\n*Lampiran*  : ${fallbackUrl}`
         : message;
-      await _client.sendMessage(chatId, fallbackMsg);
+      await _client.sendMessage(chatId, fallbackMsg, { sendSeen: false });
       return;
     }
   }
 
-  await _client.sendMessage(chatId, message);
+  await _client.sendMessage(chatId, message, { sendSeen: false });
 }
 
 // ═════════════════════════════════════════════════════════════════════════════

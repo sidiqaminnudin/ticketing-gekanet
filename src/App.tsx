@@ -760,6 +760,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
   const [isUpdatingTicket, setIsUpdatingTicket] = useState(false);
   const [isEditingTicket, setIsEditingTicket] = useState(false);
   const [isResendingNotif, setIsResendingNotif] = useState(false);
+  const [isUploadingFile, setIsUploadingFile] = useState(false);
 
   // Refs for synchronous spam prevention
   const isCreatingTicketRef = useRef(false);
@@ -1807,6 +1808,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             }
                             const formData = new FormData();
                             formData.append("file", file);
+                            setIsUploadingFile(true);
                             try {
                               const res = await fetch("/api/upload", {
                                 method: "POST",
@@ -1814,7 +1816,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                               });
                               if (res.ok) {
                                 const data = await res.json();
-                                setNewTicket({ ...newTicket, attachmentUrl: data.url, attachmentName: data.name });
+                                setNewTicket((prev) => ({ ...prev, attachmentUrl: data.url, attachmentName: data.name }));
                               } else {
                                 const errData = await res.json().catch(() => ({}));
                                 alert(errData.message || "Gagal mengunggah file");
@@ -1822,6 +1824,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             } catch (err) {
                               console.error(err);
                               alert("Terjadi kesalahan saat mengunggah file");
+                            } finally {
+                              setIsUploadingFile(false);
                             }
                           }
                         }}
@@ -1833,16 +1837,21 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <Button 
                     type="submit" 
                     className="flex-1" 
-                    disabled={isCreatingTicket}
+                    disabled={isCreatingTicket || isUploadingFile}
                     onClick={(e) => {
-                      if (isCreatingTicketRef.current) {
+                      if (isCreatingTicketRef.current || isUploadingFile) {
                         e.preventDefault();
                         e.stopPropagation();
                         return false;
                       }
                     }}
                   >
-                    {isCreatingTicket ? (
+                    {isUploadingFile ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Mengunggah file...
+                      </>
+                    ) : isCreatingTicket ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Menyimpan...
@@ -1986,6 +1995,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             }
                             const formData = new FormData();
                             formData.append("file", file);
+                            setIsUploadingFile(true);
                             try {
                               const res = await fetch("/api/upload", {
                                 method: "POST",
@@ -1993,7 +2003,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                               });
                               if (res.ok) {
                                 const data = await res.json();
-                                setEditTicket({ ...editTicket, attachmentUrl: data.url, attachmentName: data.name });
+                                setEditTicket((prev) => ({ ...prev, attachmentUrl: data.url, attachmentName: data.name }));
                               } else {
                                 const errData = await res.json().catch(() => ({}));
                                 alert(errData.message || "Gagal mengunggah file");
@@ -2001,6 +2011,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             } catch (err) {
                               console.error(err);
                               alert("Terjadi kesalahan saat mengunggah file");
+                            } finally {
+                              setIsUploadingFile(false);
                             }
                           }
                         }}
@@ -2012,16 +2024,21 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <Button 
                     type="submit" 
                     className="flex-1" 
-                    disabled={isEditingTicket}
+                    disabled={isEditingTicket || isUploadingFile}
                     onClick={(e) => {
-                      if (isEditingTicketRef.current) {
+                      if (isEditingTicketRef.current || isUploadingFile) {
                         e.preventDefault();
                         e.stopPropagation();
                         return false;
                       }
                     }}
                   >
-                    {isEditingTicket ? (
+                    {isUploadingFile ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Mengunggah file...
+                      </>
+                    ) : isEditingTicket ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Menyimpan...
@@ -2312,6 +2329,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             }
                             const formData = new FormData();
                             formData.append("file", file);
+                            setIsUploadingFile(true);
                             try {
                               const res = await fetch("/api/upload", {
                                 method: "POST",
@@ -2319,7 +2337,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                               });
                               if (res.ok) {
                                 const data = await res.json();
-                                setReport({ ...report, reportAttachmentUrl: data.url, reportAttachmentName: data.name });
+                                setReport((prev) => ({ ...prev, reportAttachmentUrl: data.url, reportAttachmentName: data.name }));
                               } else {
                                 const errData = await res.json().catch(() => ({}));
                                 alert(errData.message || "Gagal mengunggah file");
@@ -2327,6 +2345,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             } catch (err) {
                               console.error(err);
                               alert("Terjadi kesalahan saat mengunggah file");
+                            } finally {
+                              setIsUploadingFile(false);
                             }
                           }
                         }}
@@ -2340,16 +2360,21 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <Button 
                     type="submit" 
                     className="flex-1" 
-                    disabled={isUpdatingTicket}
+                    disabled={isUpdatingTicket || isUploadingFile}
                     onClick={(e) => {
-                      if (isUpdatingTicketRef.current) {
+                      if (isUpdatingTicketRef.current || isUploadingFile) {
                         e.preventDefault();
                         e.stopPropagation();
                         return false;
                       }
                     }}
                   >
-                    {isUpdatingTicket ? (
+                    {isUploadingFile ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Mengunggah file...
+                      </>
+                    ) : isUpdatingTicket ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         Menyimpan...

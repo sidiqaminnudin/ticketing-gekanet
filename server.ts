@@ -6,6 +6,7 @@ import { createServer as createViteServer } from "vite";
 import axios from "axios";
 import fs from "fs";
 import multer from "multer";
+import { fileURLToPath } from "url";
 import { createRequire } from "module";
 import qrcode from "qrcode";
 
@@ -15,6 +16,7 @@ import apiV1 from "./api/v1/index.js";
 import db from "./database.js";
 import { setWAClient } from "./services/wa-notify.js";
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const _require = createRequire(import.meta.url);
 const { Client, LocalAuth } = _require("whatsapp-web.js");
 
@@ -30,7 +32,7 @@ app.use((_req, res, next) => {
   next();
 });
 
-const UPLOADS_DIR = path.join(process.cwd(), "uploads");
+const UPLOADS_DIR = path.resolve(__dirname, "uploads");
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
