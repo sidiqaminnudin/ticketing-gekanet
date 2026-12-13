@@ -120,11 +120,12 @@ router.post(
       }
       const roleId = roleRows[0].id;
 
+      const now = new Date().toISOString();
       const insertRows = await db.query(
-        `INSERT INTO users (username, password_hash, name, phone, role_id)
-         VALUES (?, ?, ?, ?, ?)
+        `INSERT INTO users (username, password_hash, name, phone, role_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          RETURNING id, username, name, phone, is_active, created_at`,
-        [username, password, name, phone || null, roleId]
+        [username, password, name, phone || null, roleId, now, now]
       );
 
       await db.logs.add(
@@ -190,8 +191,8 @@ router.patch("/:id", requireAuth, async (req: AuthRequest, res: Response): Promi
   }
 
   try {
-    setClauses.push(`updated_at = CURRENT_TIMESTAMP`);
-    params.push(id);
+    setClauses.push(`updated_at = ?`);
+    params.push(new Date().toISOString(), id);
     await db.query(
       `UPDATE users SET ${setClauses.join(", ")} WHERE id = ?`,
       params

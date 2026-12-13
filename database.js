@@ -110,7 +110,7 @@ function initSchema(db) {
     FOR EACH ROW
     WHEN NEW.updated_at = OLD.updated_at
     BEGIN
-      UPDATE users SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+      UPDATE users SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = OLD.id;
     END;
 
     CREATE TABLE IF NOT EXISTS tickets (
@@ -150,7 +150,7 @@ function initSchema(db) {
     FOR EACH ROW
     WHEN NEW.updated_at = OLD.updated_at
     BEGIN
-      UPDATE tickets SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+      UPDATE tickets SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = OLD.id;
     END;
 
     CREATE TABLE IF NOT EXISTS ticket_technicians (
@@ -189,7 +189,7 @@ function initSchema(db) {
     FOR EACH ROW
     WHEN NEW.updated_at = OLD.updated_at
     BEGIN
-      UPDATE settings SET updated_at = CURRENT_TIMESTAMP WHERE key = OLD.key;
+      UPDATE settings SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE key = OLD.key;
     END;
 
     CREATE TABLE IF NOT EXISTS logs (
@@ -213,7 +213,40 @@ function initSchema(db) {
   `);
 
   ensureTicketColumns(db);
+  normalizeExistingTimestamps(db);
   seedDefaults(db);
+}
+
+/**
+ * Normalize legacy SQLite CURRENT_TIMESTAMP strings ("YYYY-MM-DD HH:MM:SS", UTC
+ * without timezone suffix) to ISO-8601 UTC ("YYYY-MM-DDTHH:MM:SSZ") so browsers
+ * convert them accurately to local time (WIB) and ORDER BY sorts consistently.
+ */
+function normalizeExistingTimestamps(db) {
+  db.exec(`
+    UPDATE tickets  SET created_at   = replace(created_at,   ' ', 'T') || 'Z' WHERE created_at   GLOB '????-??-?? ??:??:??*';
+    UPDATE tickets  SET updated_at   = replace(updated_at,   ' ', 'T') || 'Z' WHERE updated_at   GLOB '????-??-?? ??:??:??*';
+    UPDATE tickets  SET completed_at = replace(completed_at, ' ', 'T') || 'Z' WHERE completed_at GLOB '????-??-?? ??:??:??*';
+    UPDATE logs     SET timestamp    = replace(timestamp,    ' ', 'T') || 'Z' WHERE timestamp    GLOB '????-??-?? ??:??:??*';
+    UPDATE users    SET created_at   = replace(created_at,   ' ', 'T') || 'Z' WHERE created_at   GLOB '????-??-?? ??:??:??*';
+    UPDATE users    SET updated_at   = replace(updated_at,   ' ', 'T') || 'Z' WHERE updated_at   GLOB '????-??-?? ??:??:??*';
+    UPDATE settings SET updated_at   = replace(updated_at,   ' ', 'T') || 'Z' WHERE updated_at   GLOB '????-??-?? ??:??:??*';
+  `);
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function toIsoUtc(ts) {
+  if (!ts) return undefined;
+  if (ts instanceof Date) return ts.toISOString();
+  const s = String(ts).trim();
+  if (!s) return undefined;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+    return `${s.replace(" ", "T")}Z`;
+  }
+  return s;
 }
 
 /** Add attachment columns automatically if opening an older SQLite DB file. */
@@ -416,11 +449,12 @@ const users = {
     if (!roleRows.length) throw new Error(`Unknown role: ${role}`);
     const roleId = roleRows[0].id;
 
+    const now = nowIso();
     const rows = await query(
-      `INSERT INTO users (username, password_hash, role_id, name, phone)
-       VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO users (username, password_hash, role_id, name, phone, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        RETURNING id, username, name, phone, is_active, created_at`,
-      [username, password, roleId, name, phone || null]
+      [username, password, roleId, name, phone || null, now, now]
     );
     return { ...rows[0], role };
   },
@@ -444,8 +478,8 @@ const users = {
 
     if (!sets.length) return users.findById(id);
 
-    sets.push("updated_at = CURRENT_TIMESTAMP");
-    params.push(id);
+    sets.push("updated_at = ?");
+    params.push(nowIso(), id);
     await query(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params);
     return users.findById(id);
   },
@@ -507,16 +541,20 @@ const tickets = {
 
   async create(data) {
     return transaction(async (q) => {
+      const now = nowIso();
       const rows = await q(
         `INSERT INTO tickets (
+           created_at, updated_at,
            type, status,
            customer_name, address, location_url, phone,
            issue, package_name, notes,
            attachment_url, attachment_name,
            billing_entered, created_by
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id`,
         [
+          now,
+          now,
           data.type   || "maintenance",
           data.status || "open",
           String(data.customerName || "").trim().toUpperCase(),
@@ -591,12 +629,13 @@ const tickets = {
       }
 
       if (data.status === "completed" && data.completedAt === undefined) {
-        sets.push("completed_at = CURRENT_TIMESTAMP");
+        sets.push("completed_at = ?");
+        params.push(nowIso());
       }
 
       if (sets.length) {
-        sets.push("updated_at = CURRENT_TIMESTAMP");
-        params.push(id);
+        sets.push("updated_at = ?");
+        params.push(nowIso(), id);
         await q(`UPDATE tickets SET ${sets.join(", ")} WHERE id = ?`, params);
       }
 
@@ -649,20 +688,22 @@ const settings = {
   },
 
   async set(key, value, description = null) {
+    const now = nowIso();
     await query(
       `INSERT INTO settings (key, value, description, updated_at)
-       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+       VALUES (?, ?, ?, ?)
        ON CONFLICT (key) DO UPDATE SET
          value       = excluded.value,
          description = COALESCE(excluded.description, settings.description),
-         updated_at  = CURRENT_TIMESTAMP`,
-      [key, String(value ?? ""), description]
+         updated_at  = excluded.updated_at`,
+      [key, String(value ?? ""), description, now]
     );
   },
 
   async save(data) {
     const current = await settings.get();
     const merged  = { ...current, ...data };
+    const now = nowIso();
 
     const entries = [
       ["whatsapp_group",        merged.whatsappGroup        ?? ""],
@@ -677,11 +718,11 @@ const settings = {
       for (const [k, v] of entries) {
         await q(
           `INSERT INTO settings (key, value, updated_at)
-           VALUES (?, ?, CURRENT_TIMESTAMP)
+           VALUES (?, ?, ?)
            ON CONFLICT (key) DO UPDATE SET
              value      = excluded.value,
-             updated_at = CURRENT_TIMESTAMP`,
-          [k, v]
+             updated_at = excluded.updated_at`,
+          [k, v, now]
         );
       }
     });
@@ -704,8 +745,8 @@ const logs = {
 
   async add(action, actor, details) {
     await query(
-      "INSERT INTO logs (action, actor, details) VALUES (?, ?, ?)",
-      [action, actor || "System", details || ""]
+      "INSERT INTO logs (timestamp, action, actor, details) VALUES (?, ?, ?, ?)",
+      [nowIso(), action, actor || "System", details || ""]
     );
 
     // Keep only the 500 newest rows
@@ -781,9 +822,9 @@ function normaliseTicket(row) {
     id:                    String(row.id),
     externalId:            row.external_id ?? row.id,
     displayId:             row.external_id ?? row.id,
-    createdAt:             String(row.created_at || ""),
-    updatedAt:             row.updated_at ? String(row.updated_at) : undefined,
-    completedAt:           row.completed_at ? String(row.completed_at) : undefined,
+    createdAt:             toIsoUtc(row.created_at) || "",
+    updatedAt:             toIsoUtc(row.updated_at),
+    completedAt:           toIsoUtc(row.completed_at),
     type:                  row.type,
     status:                row.status,
     customerName:          row.customer_name,

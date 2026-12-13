@@ -83,6 +83,17 @@ async function resolveShortUrl(url: string): Promise<string> {
   }
 }
 
+function toIsoUtc(val: unknown): string | undefined {
+  if (!val) return undefined;
+  if (val instanceof Date) return val.toISOString();
+  const s = String(val).trim();
+  if (!s) return undefined;
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+    return `${s.replace(" ", "T")}Z`;
+  }
+  return s;
+}
+
 function toUpperText(val: unknown): string | null {
   if (typeof val !== "string") return null;
   const trimmed = val.trim();
@@ -115,9 +126,9 @@ function mapTicket(row: any): any {
     reportAttachmentUrl: row.report_attachment_url ?? row.reportAttachmentUrl ?? undefined,
     reportAttachmentName: row.report_attachment_name ?? row.reportAttachmentName ?? undefined,
     createdBy: row.created_by ?? row.createdBy ?? undefined,
-    createdAt: row.created_at ?? row.createdAt ?? undefined,
-    updatedAt: row.updated_at ?? row.updatedAt ?? undefined,
-    completedAt: row.completed_at ?? row.completedAt ?? undefined,
+    createdAt: toIsoUtc(row.created_at ?? row.createdAt),
+    updatedAt: toIsoUtc(row.updated_at ?? row.updatedAt),
+    completedAt: toIsoUtc(row.completed_at ?? row.completedAt),
     assignedTechnicianIds: Array.isArray(row.assigned_technician_ids)
       ? row.assigned_technician_ids.map(String)
       : splitIds(row.assigned_technician_ids),
@@ -304,12 +315,13 @@ router.post(
         location_url = await resolveShortUrl(location_url);
       }
 
+      const now = new Date().toISOString();
       const insertRows = await db.query(
         `INSERT INTO tickets
-           (type, status, customer_name, address, phone,
+           (created_at, updated_at, type, status, customer_name, address, phone,
             package_name, issue, location_url, notes, technician_notes,
             attachment_url, attachment_name, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING
            id, external_id, type, status, customer_name, address, phone,
            package_name, issue, location_url, notes, technician_notes,
@@ -318,6 +330,8 @@ router.post(
            billing_entered, completed_at,
            created_by, created_at, updated_at`,
         [
+          now,
+          now,
           type,
           "open",
           customer_name,
@@ -464,8 +478,8 @@ router.patch(
       }
 
       if (setClauses.length) {
-        setClauses.push(`updated_at = CURRENT_TIMESTAMP`);
-        params.push(id);
+        setClauses.push(`updated_at = ?`);
+        params.push(new Date().toISOString(), id);
         await db.query(
           `UPDATE tickets SET ${setClauses.join(", ")} WHERE id = ?`,
           params
@@ -620,8 +634,8 @@ router.put(
       }
 
       if (setClauses.length) {
-        setClauses.push(`updated_at = CURRENT_TIMESTAMP`);
-        params.push(id);
+        setClauses.push(`updated_at = ?`);
+        params.push(new Date().toISOString(), id);
         await db.query(
           `UPDATE tickets SET ${setClauses.join(", ")} WHERE id = ?`,
           params
@@ -731,8 +745,8 @@ router.post(
 
       const resolvedUrl = await resolveShortUrl(ticket.location_url);
       await db.query(
-        `UPDATE tickets SET location_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-        [resolvedUrl, id]
+        `UPDATE tickets SET location_url = ?, updated_at = ? WHERE id = ?`,
+        [resolvedUrl, new Date().toISOString(), id]
       );
 
       ticket.location_url = resolvedUrl;

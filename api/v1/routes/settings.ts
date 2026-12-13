@@ -65,8 +65,8 @@ router.patch(
     }
 
     try {
-      const setClauses = [`value = ?`, `updated_at = CURRENT_TIMESTAMP`];
-      const params: unknown[] = [String(value)];
+      const setClauses = [`value = ?`, `updated_at = ?`];
+      const params: unknown[] = [String(value), new Date().toISOString()];
 
       if (description !== undefined) {
         setClauses.push(`description = ?`);
@@ -109,15 +109,16 @@ router.post(
     }
 
     try {
+      const now = new Date().toISOString();
       const rows = await db.query(
         `INSERT INTO settings (key, value, description, updated_at)
-         VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+         VALUES (?, ?, ?, ?)
          ON CONFLICT (key) DO UPDATE SET
            value       = excluded.value,
            description = excluded.description,
-           updated_at  = CURRENT_TIMESTAMP
+           updated_at  = excluded.updated_at
          RETURNING *`,
-        [key, String(value), description ?? null]
+        [key, String(value), description ?? null, now]
       );
 
       await db.logs.add(

@@ -593,7 +593,7 @@ async function cleanupOldData() {
   try {
     const threeMonthsAgo = new Date();
     threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-    const cutoff = threeMonthsAgo.toISOString().slice(0, 19).replace("T", " ");
+    const cutoff = threeMonthsAgo.toISOString();
 
     const delResult = await db.run(
       `DELETE FROM tickets WHERE created_at < ?`,

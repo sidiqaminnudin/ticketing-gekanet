@@ -17,6 +17,15 @@ const ok = (res: Response, data: unknown, meta?: object) =>
 const fail = (res: Response, status: number, message: string) =>
   res.status(status).json({ status: "error", message });
 
+function toIsoUtc(val: unknown): string {
+  if (!val) return "";
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(\.\d+)?$/.test(s)) {
+    return `${s.replace(" ", "T")}Z`;
+  }
+  return s;
+}
+
 // ─── GET /api/v1/logs ─────────────────────────────────────────────────────────
 router.get(
   "/",
@@ -68,7 +77,11 @@ router.get(
       ]);
 
       const total = Number(countRows[0]?.total ?? 0);
-      ok(res, rows, { pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
+      const normalized = rows.map((r: any) => ({
+        ...r,
+        timestamp: toIsoUtc(r.timestamp),
+      }));
+      ok(res, normalized, { pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
     } catch (err) {
       console.error("[API] GET /logs error:", err);
       fail(res, 500, "Failed to fetch logs.");

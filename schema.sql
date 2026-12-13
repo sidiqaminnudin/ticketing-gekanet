@@ -47,7 +47,7 @@ AFTER UPDATE ON users
 FOR EACH ROW
 WHEN NEW.updated_at = OLD.updated_at
 BEGIN
-    UPDATE users SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+    UPDATE users SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = OLD.id;
 END;
 
 -- =============================================================================
@@ -90,7 +90,7 @@ AFTER UPDATE ON tickets
 FOR EACH ROW
 WHEN NEW.updated_at = OLD.updated_at
 BEGIN
-    UPDATE tickets SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+    UPDATE tickets SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = OLD.id;
 END;
 
 -- =============================================================================
@@ -138,7 +138,7 @@ AFTER UPDATE ON settings
 FOR EACH ROW
 WHEN NEW.updated_at = OLD.updated_at
 BEGIN
-    UPDATE settings SET updated_at = CURRENT_TIMESTAMP WHERE key = OLD.key;
+    UPDATE settings SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE key = OLD.key;
 END;
 
 INSERT OR IGNORE INTO settings (key, value, description) VALUES
