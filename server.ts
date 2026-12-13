@@ -172,9 +172,47 @@ const storage = multer.diskStorage({
   },
 });
 
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp",
+  "image/gif",
+  "video/mp4",
+  "video/webm",
+  "video/quicktime",
+  "video/3gpp",
+]);
+
+const ALLOWED_UPLOAD_EXTS = new Set([
+  ".jpg",
+  ".jpeg",
+  ".png",
+  ".webp",
+  ".gif",
+  ".mp4",
+  ".webm",
+  ".mov",
+  ".3gp",
+]);
+
 const upload = multer({
   storage,
-  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB (images, videos, PDF, docs, archives, etc.)
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB (photos & videos only)
+  fileFilter: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const mimeOk = ALLOWED_UPLOAD_MIMES.has((file.mimetype || "").toLowerCase());
+    const extOk = ALLOWED_UPLOAD_EXTS.has(ext);
+    if (mimeOk && extOk) {
+      cb(null, true);
+    } else {
+      cb(
+        new Error(
+          "Hanya file foto (JPG, PNG, WEBP, GIF) dan video (MP4, MOV, WEBM) yang diperbolehkan."
+        )
+      );
+    }
+  },
 });
 
 app.post("/api/upload", (req, res) => {

@@ -1785,25 +1785,32 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload File Pendukung (Maks 15MB)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload Foto / Video Pendukung (Maks 15MB)</label>
                     <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-xl hover:border-blue-400 transition-colors cursor-pointer relative">
                       <div className="space-y-1 text-center">
                         <Paperclip className="mx-auto h-12 w-12 text-gray-400" />
                         <div className="flex text-sm text-gray-600 justify-center">
                           <span className="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500">
-                            {newTicket.attachmentName || "Pilih file untuk diunggah"}
+                            {newTicket.attachmentName || "Pilih foto atau video untuk diunggah"}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-500">Gambar, Video, PDF, DOCX, XLSX, TXT, ZIP, dll. (maks 15MB)</p>
+                        <p className="text-xs text-gray-500">Hanya Foto (JPG, PNG, WEBP, GIF) &amp; Video (MP4, MOV, WEBM) — maks 15MB</p>
                       </div>
                       <input
                         type="file"
+                        accept={ALLOWED_MEDIA_ACCEPT}
                         className="absolute inset-0 opacity-0 cursor-pointer"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
+                            if (!isAllowedPhotoOrVideo(file)) {
+                              alert("Hanya file foto (JPG, PNG, WEBP, GIF) dan video (MP4, MOV, WEBM) yang diperbolehkan.");
+                              e.target.value = "";
+                              return;
+                            }
                             if (file.size > 15 * 1024 * 1024) {
                               alert("Ukuran file maksimal 15MB");
+                              e.target.value = "";
                               return;
                             }
                             const formData = new FormData();
@@ -1972,25 +1979,32 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     </button>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload File Pendukung (Maks 15MB)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload Foto / Video Pendukung (Maks 15MB)</label>
                     <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-xl hover:border-blue-400 transition-colors cursor-pointer relative">
                       <div className="space-y-1 text-center">
                         <Paperclip className="mx-auto h-10 w-10 text-gray-400" />
                         <div className="flex text-sm text-gray-600 justify-center">
                           <span className="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500">
-                            {editTicket.attachmentName || "Pilih file untuk diunggah"}
+                            {editTicket.attachmentName || "Pilih foto atau video untuk diunggah"}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-500">Gambar, Video, PDF, DOCX, XLSX, TXT, ZIP, dll. (maks 15MB)</p>
+                        <p className="text-xs text-gray-500">Hanya Foto (JPG, PNG, WEBP, GIF) &amp; Video (MP4, MOV, WEBM) — maks 15MB</p>
                       </div>
                       <input
                         type="file"
+                        accept={ALLOWED_MEDIA_ACCEPT}
                         className="absolute inset-0 opacity-0 cursor-pointer"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
+                            if (!isAllowedPhotoOrVideo(file)) {
+                              alert("Hanya file foto (JPG, PNG, WEBP, GIF) dan video (MP4, MOV, WEBM) yang diperbolehkan.");
+                              e.target.value = "";
+                              return;
+                            }
                             if (file.size > 15 * 1024 * 1024) {
                               alert("Ukuran file maksimal 15MB");
+                              e.target.value = "";
                               return;
                             }
                             const formData = new FormData();
@@ -2312,19 +2326,26 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         <Paperclip className="mx-auto h-10 w-10 text-gray-400" />
                         <div className="flex text-sm text-gray-600 justify-center">
                           <span className="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500">
-                            {report.reportAttachmentName || "Pilih file pendukung / media"}
+                            {report.reportAttachmentName || "Pilih foto atau video bukti"}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-500">Gambar, Video, PDF, DOCX, XLSX, TXT, ZIP, dll. (maks 15MB)</p>
+                        <p className="text-xs text-gray-500">Hanya Foto (JPG, PNG, WEBP, GIF) &amp; Video (MP4, MOV, WEBM) — maks 15MB</p>
                       </div>
                       <input
                         type="file"
+                        accept={ALLOWED_MEDIA_ACCEPT}
                         className="absolute inset-0 opacity-0 cursor-pointer"
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
+                            if (!isAllowedPhotoOrVideo(file)) {
+                              alert("Hanya file foto (JPG, PNG, WEBP, GIF) dan video (MP4, MOV, WEBM) yang diperbolehkan.");
+                              e.target.value = "";
+                              return;
+                            }
                             if (file.size > 15 * 1024 * 1024) {
                               alert("Ukuran file maksimal 15MB");
+                              e.target.value = "";
                               return;
                             }
                             const formData = new FormData();
@@ -3186,48 +3207,90 @@ function UsersView({ users, onRefresh }: { users: User[]; onRefresh: () => void 
 
 // Renders a WhatsApp template with sample data so admins can preview the
 // message before saving. Mirrors the placeholder logic in server.ts.
+const ALLOWED_MEDIA_ACCEPT =
+  'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/webm,video/quicktime,video/3gpp';
+
+function isAllowedPhotoOrVideo(file: File): boolean {
+  const allowedMimes = new Set([
+    'image/jpeg',
+    'image/jpg',
+    'image/png',
+    'image/webp',
+    'image/gif',
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'video/3gpp',
+  ]);
+  const allowedExt = /\.(jpg|jpeg|png|webp|gif|mp4|webm|mov|3gp)$/i;
+  return allowedMimes.has((file.type || '').toLowerCase()) && allowedExt.test(file.name);
+}
+
 type PreviewType = 'installation' | 'maintenance' | 'dismantle' | 'closed';
 
 const PROFESSIONAL_TEMPLATES = {
   templateInstallation:
-    '*📌 TIKET BARU — {type}*\n' +
-    '────────────────────\n' +
-    '*No. Tiket* : #{id}\n' +
-    '*Pelanggan* : {customerName}\n' +
-    '*Kontak*    : {phone}\n' +
-    '*Alamat*    : {address}\n' +
-    '*Paket*     : {detail}{technician}{location}{notes}{link}',
+    '📌 *GEKANET — TIKET PEMASANGAN*\n' +
+    'No. Tiket: *#{id}*\n\n' +
+    '*Data Pelanggan*\n' +
+    '• Nama: {customerName}\n' +
+    '• Kontak: {phone}\n' +
+    '• Alamat: {address}\n' +
+    '{location}\n\n' +
+    '*Detail Pekerjaan*\n' +
+    '• Paket: {detail}\n' +
+    '{technician}\n' +
+    '{notes}\n\n' +
+    '*Tautan Tiket*\n' +
+    '{link}',
   templateMaintenance:
-    '*🛠️ TIKET BARU — {type}*\n' +
-    '────────────────────\n' +
-    '*No. Tiket* : #{id}\n' +
-    '*Pelanggan* : {customerName}\n' +
-    '*Kontak*    : {phone}\n' +
-    '*Alamat*    : {address}\n' +
-    '*Kendala*   : {detail}{technician}{location}{notes}{link}',
+    '🛠️ *GEKANET — TIKET MAINTENANCE*\n' +
+    'No. Tiket: *#{id}*\n\n' +
+    '*Data Pelanggan*\n' +
+    '• Nama: {customerName}\n' +
+    '• Kontak: {phone}\n' +
+    '• Alamat: {address}\n' +
+    '{location}\n\n' +
+    '*Detail Gangguan*\n' +
+    '• Kendala: {detail}\n' +
+    '{technician}\n' +
+    '{notes}\n\n' +
+    '*Tautan Tiket*\n' +
+    '{link}',
   templateDismantle:
-    '*📦 TIKET BARU — {type}*\n' +
-    '────────────────────\n' +
-    '*No. Tiket* : #{id}\n' +
-    '*Pelanggan* : {customerName}\n' +
-    '*Kontak*    : {phone}\n' +
-    '*Alamat*    : {address}\n' +
-    '*Alasan*    : {detail}{technician}{location}{notes}{link}',
+    '📦 *GEKANET — TIKET DISMANTLE*\n' +
+    'No. Tiket: *#{id}*\n\n' +
+    '*Data Pelanggan*\n' +
+    '• Nama: {customerName}\n' +
+    '• Kontak: {phone}\n' +
+    '• Alamat: {address}\n' +
+    '{location}\n\n' +
+    '*Detail Pekerjaan*\n' +
+    '• Alasan: {detail}\n' +
+    '{technician}\n' +
+    '{notes}\n\n' +
+    '*Tautan Tiket*\n' +
+    '{link}',
   templateClosed:
-    '*✅ TIKET SELESAI — {type}*\n' +
-    '────────────────────\n' +
-    '*No. Tiket* : #{id}\n' +
-    '*Pelanggan* : {customerName}\n' +
-    '*Alamat*    : {address}\n' +
-    '*Teknisi*   : {technician}\n' +
-    '*Tindakan*  : {report}{notes}{link}{media}',
+    '✅ *GEKANET — TIKET SELESAI*\n' +
+    'No. Tiket: *#{id}* ({type})\n\n' +
+    '*Data Pelanggan*\n' +
+    '• Nama: {customerName}\n' +
+    '• Alamat: {address}\n\n' +
+    '*Laporan Penyelesaian*\n' +
+    '• Teknisi: {technician}\n' +
+    '• Tindakan: {report}\n' +
+    '{notes}\n\n' +
+    '*Tautan Tiket*\n' +
+    '{link}',
 };
 
 function replaceSmartPreviewField(
   text: string,
   token: string,
   value: string,
-  standaloneLabel: string
+  standaloneLabel: string,
+  bareWhenStandalone = false
 ): string {
   const escaped = token.replace(/[{}]/g, '\\$&');
   return text
@@ -3235,7 +3298,7 @@ function replaceSmartPreviewField(
     .flatMap((line) => {
       if (!new RegExp(escaped).test(line)) return [line];
       if (line.trim() === token) {
-        return value ? [`${standaloneLabel}: ${value}`] : [];
+        return value ? [bareWhenStandalone ? value : `${standaloneLabel}: ${value}`] : [];
       }
       const beforeToken = line.slice(0, line.indexOf(token));
       if (/:\s*$/.test(beforeToken)) {
@@ -3282,11 +3345,11 @@ function formatTemplatePreview(
     .replace(/\{detail\}/g, detailLabel)
     .replace(/\{report\}/g, t.report);
 
-  rendered = replaceSmartPreviewField(rendered, '{technician}', t.technicianName, '*Teknisi*   ');
-  rendered = replaceSmartPreviewField(rendered, '{location}', t.locationUrl, '*Lokasi*    ');
-  rendered = replaceSmartPreviewField(rendered, '{notes}', t.technicianNotes, '*Catatan*   ');
-  rendered = replaceSmartPreviewField(rendered, '{media}', '', '*Lampiran*  ');
-  rendered = replaceSmartPreviewField(rendered, '{link}', t.link, '*Link Tiket*');
+  rendered = replaceSmartPreviewField(rendered, '{technician}', t.technicianName, '• Teknisi');
+  rendered = replaceSmartPreviewField(rendered, '{location}', t.locationUrl, '• Lokasi');
+  rendered = replaceSmartPreviewField(rendered, '{notes}', t.technicianNotes, '• Catatan');
+  rendered = replaceSmartPreviewField(rendered, '{media}', '', '• Lampiran');
+  rendered = replaceSmartPreviewField(rendered, '{link}', t.link, '• Link Tiket', true);
 
   return rendered
     .replace(/[ \t]+\n/g, '\n')
@@ -3848,7 +3911,7 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
               <p className="text-blue-600 flex items-center gap-1 pt-1">
                 <span>📎</span>
                 <span>
-                  Jika tiket memiliki file pendukung (gambar, video, PDF, dokumen, ZIP, dll.), file otomatis dikirim ke grup WA dengan notifikasi sebagai caption.
+                  Jika tiket memiliki foto atau video pendukung, media otomatis dikirim ke grup WA dengan notifikasi sebagai caption.
                 </span>
               </p>
             </div>
