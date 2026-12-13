@@ -32,6 +32,60 @@ let _client: any = null;
 
 export function setWAClient(client: any): void {
   _client = client;
+  if (client) {
+    ensureMediaSendPatch(client).catch(() => {});
+  }
+}
+
+/**
+ * Workaround for whatsapp-web.js + WA Web 2.3000.x bug:
+ * `processMediaData()` returns a WA Web MediaData Backbone model whose enumerable
+ * `__x_id` / `id` properties overwrite `message.id` (`newMsgKey`) when spread into
+ * `message` inside `WWebJS.sendMessage()`, crashing WA Web's memoized getter with:
+ *   "Data passed to getter must include an id property ... but got undefined"
+ *
+ * Wrapping `window.WWebJS.processMediaData` to return a clean plain object (without
+ * `id` or `__x_*` internal fields) fixes image, video, and document sending with caption.
+ */
+async function ensureMediaSendPatch(client: any): Promise<void> {
+  const pupPage = client?.pupPage;
+  if (!pupPage || typeof pupPage.evaluate !== "function") return;
+
+  // Raw JS string so esbuild/tsx never injects helpers into the browser context
+  const patchScript = `(() => {
+    if (!window.WWebJS || window.WWebJS.__mediaIdPatched) return false;
+    var orig = window.WWebJS.processMediaData;
+    if (typeof orig !== 'function') return false;
+    window.WWebJS.processMediaData = async function() {
+      var mediaData = await orig.apply(this, arguments);
+      if (!mediaData || typeof mediaData !== 'object') return mediaData;
+      var plain = typeof mediaData.toJSON === 'function'
+        ? mediaData.toJSON()
+        : Object.assign({}, mediaData);
+      delete plain.id;
+      Object.keys(plain).forEach(function(k) {
+        if (k.indexOf('__x_') === 0) delete plain[k];
+      });
+      if (plain.preview === undefined && mediaData.preview !== undefined) {
+        plain.preview = mediaData.preview;
+      }
+      if (plain.mediaHandle === undefined && mediaData.mediaHandle !== undefined) {
+        plain.mediaHandle = mediaData.mediaHandle;
+      }
+      return plain;
+    };
+    window.WWebJS.__mediaIdPatched = true;
+    return true;
+  })()`;
+
+  try {
+    const applied = await pupPage.evaluate(patchScript);
+    if (applied) {
+      console.log("[WA-notify] Applied WWebJS media-send __x_id patch.");
+    }
+  } catch (err) {
+    console.warn("[WA-notify] Could not apply media-send patch:", err);
+  }
 }
 
 export function getWAClient(): any {
@@ -343,6 +397,7 @@ async function sendNotification(
 
   if (attachment) {
     try {
+      await ensureMediaSendPatch(_client);
       const { MessageMedia } = _require("whatsapp-web.js");
       const media = MessageMedia.fromFilePath(attachment.filePath);
       if (!media.mimetype) {
