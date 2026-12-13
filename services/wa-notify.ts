@@ -141,19 +141,51 @@ async function getSetting(key: string): Promise<string> {
   }
 }
 
-async function resolveNames(userIds: (string | number)[]): Promise<string[]> {
+interface ResolvedUser {
+  id: string;
+  name: string;
+  phone: string | null;
+}
+
+async function resolveUsers(userIds: (string | number)[]): Promise<ResolvedUser[]> {
   if (!userIds.length) return [];
 
   try {
     const placeholders = userIds.map(() => "?").join(", ");
     const rows = await db.query(
-      `SELECT name FROM users WHERE id IN (${placeholders})`,
+      `SELECT id, name, phone FROM users WHERE id IN (${placeholders})`,
       userIds
     );
-    return rows.map((r: any) => r.name as string);
+    return rows.map((r: any) => ({
+      id: String(r.id),
+      name: String(r.name || ""),
+      phone: r.phone ? String(r.phone) : null,
+    }));
   } catch {
     return [];
   }
+}
+
+/**
+ * Normalize Indonesian/international phone number to WhatsApp chatId (`628...@c.us`).
+ * Returns null if the phone number is empty or too short.
+ */
+export function normalizePhoneToChatId(rawPhone?: string | null): string | null {
+  if (!rawPhone) return null;
+  const trimmed = rawPhone.trim();
+  if (!trimmed) return null;
+  if (trimmed.includes("@")) return trimmed;
+
+  let digits = trimmed.replace(/\D/g, "");
+  if (!digits || digits.length < 8) return null;
+
+  if (digits.startsWith("0")) {
+    digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith("8")) {
+    digits = `62${digits}`;
+  }
+
+  return `${digits}@c.us`;
 }
 
 function isLocalhostUrl(url: string): boolean {
@@ -394,17 +426,18 @@ export function renderTicketTemplate(
  *  - Other files (PDF, DOCX, XLSX, ZIP, TXT, audio, etc.): sent as document with caption
  */
 async function sendNotification(
-  groupId: string,
+  target: string,
   message: string,
   attachment: LocalAttachment | null,
-  fallbackUrl?: string
+  fallbackUrl?: string,
+  defaultSuffix: "g.us" | "c.us" = "g.us"
 ): Promise<void> {
   if (!_client) {
     console.log("[WA-notify] Client not connected — skipping send.");
     return;
   }
 
-  const chatId = groupId.includes("@") ? groupId : `${groupId}@g.us`;
+  const chatId = target.includes("@") ? target : `${target}@${defaultSuffix}`;
 
   if (attachment) {
     try {
@@ -474,6 +507,48 @@ async function sendNotification(
   await _client.sendMessage(chatId, message, { sendSeen: false });
 }
 
+/**
+ * Send personal WhatsApp notifications to each technician who has a valid phone number.
+ * Deduplicates chatIds and isolates failures so one bad number never blocks others.
+ */
+async function sendToTechniciansPersonal(
+  techUsers: ResolvedUser[],
+  message: string,
+  attachment: LocalAttachment | null,
+  fallbackUrl: string | undefined,
+  ticketLabel: string
+): Promise<number> {
+  const sentChatIds = new Set<string>();
+  let sentCount = 0;
+
+  for (const tech of techUsers) {
+    const chatId = normalizePhoneToChatId(tech.phone);
+    if (!chatId) {
+      console.log(
+        `[WA-notify] Skip personal WA for ${tech.name} (#${ticketLabel}) — no valid phone number.`
+      );
+      continue;
+    }
+    if (sentChatIds.has(chatId)) continue;
+    sentChatIds.add(chatId);
+
+    try {
+      await sendNotification(chatId, message, attachment, fallbackUrl, "c.us");
+      sentCount++;
+      console.log(
+        `[WA-notify] Personal notification sent to ${tech.name} (${chatId}) for #${ticketLabel}`
+      );
+    } catch (err) {
+      console.error(
+        `[WA-notify] Failed personal notification to ${tech.name} (${chatId}) for #${ticketLabel}:`,
+        err
+      );
+    }
+  }
+
+  return sentCount;
+}
+
 // ═════════════════════════════════════════════════════════════════════════════
 // PUBLIC NOTIFICATION HELPERS
 // ═════════════════════════════════════════════════════════════════════════════
@@ -487,7 +562,9 @@ export async function sendNewTicketNotification(
 
   try {
     const groupId = await getSetting("whatsapp_group");
-    if (!groupId) return;
+    const techUsers = await resolveUsers(technicianIds);
+    const hasPersonalTargets = techUsers.some((u) => Boolean(normalizePhoneToChatId(u.phone)));
+    if (!groupId && !hasPersonalTargets) return;
 
     let templateKey = "template_maintenance";
     if (ticket.type === "installation") {
@@ -500,7 +577,7 @@ export async function sendNewTicketNotification(
     if (!template) return;
 
     const baseUrl = resolveBaseUrl(options.origin);
-    const names = await resolveNames(technicianIds);
+    const names = techUsers.map((u) => u.name).filter(Boolean);
 
     const shortLocationUrl = ticket.location_url
       ? await shortenUrl(ticket.location_url, baseUrl)
@@ -527,18 +604,103 @@ export async function sendNewTicketNotification(
       message = `*[REMINDER]*\n${message}`;
     }
 
-    await sendNotification(
-      groupId,
-      message,
-      localAttachment,
-      fallbackAttachmentUrl || undefined
-    );
+    const ticketLabel = String(ticket.external_id ?? ticket.id);
 
-    console.log(
-      `[WA-notify] ${options.isReminder ? "Reminder" : "New-ticket"} notification sent for #${ticket.external_id ?? ticket.id}${localAttachment ? ` (with file: ${localAttachment.originalName})` : ""}`
-    );
+    // 1. Send to WhatsApp group (if configured)
+    if (groupId) {
+      try {
+        await sendNotification(
+          groupId,
+          message,
+          localAttachment,
+          fallbackAttachmentUrl || undefined,
+          "g.us"
+        );
+        console.log(
+          `[WA-notify] ${options.isReminder ? "Reminder" : "New-ticket"} group notification sent for #${ticketLabel}${localAttachment ? ` (with file: ${localAttachment.originalName})` : ""}`
+        );
+      } catch (groupErr) {
+        console.error(`[WA-notify] Group notification failed for #${ticketLabel}:`, groupErr);
+      }
+    }
+
+    // 2. Send personal WhatsApp notification to each tagged/assigned technician
+    if (techUsers.length) {
+      await sendToTechniciansPersonal(
+        techUsers,
+        message,
+        localAttachment,
+        fallbackAttachmentUrl || undefined,
+        ticketLabel
+      );
+    }
   } catch (err) {
     console.error("[WA-notify] sendNewTicketNotification failed:", err);
+  }
+}
+
+/**
+ * Send personal WhatsApp notification to technicians newly tagged/assigned
+ * on an existing ticket (via PATCH / PUT).
+ */
+export async function sendTechnicianAssignedNotification(
+  ticket: NotificationTicket,
+  newlyAssignedIds: (string | number)[],
+  allAssignedIds: (string | number)[],
+  options: NotifyOptions = {}
+): Promise<void> {
+  if (!_client || !newlyAssignedIds.length) return;
+
+  try {
+    let templateKey = "template_maintenance";
+    if (ticket.type === "installation") {
+      templateKey = "template_installation";
+    } else if (ticket.type === "dismantle") {
+      templateKey = "template_dismantle";
+    }
+
+    const template = await getSetting(templateKey);
+    if (!template) return;
+
+    const [targetTechs, allTechs] = await Promise.all([
+      resolveUsers(newlyAssignedIds),
+      resolveUsers(allAssignedIds),
+    ]);
+    if (!targetTechs.length) return;
+
+    const baseUrl = resolveBaseUrl(options.origin);
+    const allNames = allTechs.map((u) => u.name).filter(Boolean);
+
+    const shortLocationUrl = ticket.location_url
+      ? await shortenUrl(ticket.location_url, baseUrl)
+      : "";
+
+    const localAttachment = resolveLocalAttachment(
+      ticket.attachment_url,
+      ticket.attachment_name
+    );
+
+    const fallbackAttachmentUrl = ticket.attachment_url
+      ? await shortenUrl(toAbsoluteUrl(ticket.attachment_url, baseUrl), baseUrl)
+      : "";
+
+    const message = renderTicketTemplate(template, ticket, allNames, {
+      origin: options.origin,
+      mode: "new",
+      shortLocationUrl,
+      mediaUrls: fallbackAttachmentUrl ? [fallbackAttachmentUrl] : [],
+      omitMediaText: Boolean(localAttachment),
+    });
+
+    await sendToTechniciansPersonal(
+      targetTechs,
+      message,
+      localAttachment,
+      fallbackAttachmentUrl || undefined,
+      String(ticket.external_id ?? ticket.id)
+    );
+  } catch (err) {
+    console.error("[WA-notify] sendTechnicianAssignedNotification failed:", err);
   }
 }
 
@@ -557,7 +719,8 @@ export async function sendTicketClosedNotification(
     if (!template) return;
 
     const baseUrl = resolveBaseUrl(options.origin);
-    const names = await resolveNames(technicianIds);
+    const techUsers = await resolveUsers(technicianIds);
+    const names = techUsers.map((u) => u.name).filter(Boolean);
 
     const shortLocationUrl = ticket.location_url
       ? await shortenUrl(ticket.location_url, baseUrl)
@@ -587,7 +750,8 @@ export async function sendTicketClosedNotification(
       groupId,
       message,
       localAttachment,
-      fallbackMediaUrls[0]
+      fallbackMediaUrls[0],
+      "g.us"
     );
 
     console.log(

@@ -27,6 +27,7 @@ import db from "../../../database.js";
 // @ts-ignore
 import {
   sendNewTicketNotification,
+  sendTechnicianAssignedNotification,
   sendTicketClosedNotification,
 } from "../../../services/wa-notify.js";
 
@@ -453,7 +454,14 @@ router.patch(
         );
       }
 
+      let newlyAssignedIds: string[] = [];
       if (assignedIds !== undefined) {
+        const prevRows = await db.query(
+          `SELECT user_id FROM ticket_technicians WHERE ticket_id = ?`,
+          [id]
+        );
+        const prevSet = new Set(prevRows.map((r: any) => String(r.user_id)));
+
         await db.query(
           `DELETE FROM ticket_technicians WHERE ticket_id = ?`,
           [id]
@@ -466,6 +474,7 @@ router.patch(
             `INSERT OR IGNORE INTO ticket_technicians (ticket_id, user_id) VALUES (?, ?)`,
             [id, uid]
           );
+          if (!prevSet.has(uid)) newlyAssignedIds.push(uid);
         }
       }
 
@@ -498,6 +507,17 @@ router.patch(
       if (req.body.status === "completed" || b.status === "completed") {
         sendTicketClosedNotification(
           updatedTicket,
+          updatedTicket.assigned_technician_ids,
+          { origin: getRequestOrigin(req) }
+        ).catch(console.error);
+      } else if (
+        newlyAssignedIds.length > 0 &&
+        updatedTicket.status !== "completed" &&
+        updatedTicket.status !== "cancelled"
+      ) {
+        sendTechnicianAssignedNotification(
+          updatedTicket,
+          newlyAssignedIds,
           updatedTicket.assigned_technician_ids,
           { origin: getRequestOrigin(req) }
         ).catch(console.error);
@@ -585,7 +605,14 @@ router.put(
         );
       }
 
+      let newlyAssignedIds: string[] = [];
       if (req.body.assigned_technician_ids !== undefined) {
+        const prevRows = await db.query(
+          `SELECT user_id FROM ticket_technicians WHERE ticket_id = ?`,
+          [id]
+        );
+        const prevSet = new Set(prevRows.map((r: any) => String(r.user_id)));
+
         await db.query(
           `DELETE FROM ticket_technicians WHERE ticket_id = ?`,
           [id]
@@ -598,6 +625,7 @@ router.put(
             `INSERT OR IGNORE INTO ticket_technicians (ticket_id, user_id) VALUES (?, ?)`,
             [id, uid]
           );
+          if (!prevSet.has(uid)) newlyAssignedIds.push(uid);
         }
       }
 
@@ -626,6 +654,17 @@ router.put(
       if (req.body.status === "completed") {
         sendTicketClosedNotification(
           updatedTicket,
+          updatedTicket.assigned_technician_ids,
+          { origin: getRequestOrigin(req) }
+        ).catch(console.error);
+      } else if (
+        newlyAssignedIds.length > 0 &&
+        updatedTicket.status !== "completed" &&
+        updatedTicket.status !== "cancelled"
+      ) {
+        sendTechnicianAssignedNotification(
+          updatedTicket,
+          newlyAssignedIds,
           updatedTicket.assigned_technician_ids,
           { origin: getRequestOrigin(req) }
         ).catch(console.error);
