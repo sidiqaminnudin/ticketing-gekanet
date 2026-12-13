@@ -6,81 +6,37 @@ import axios from "axios";
 import fs from "fs";
 import multer from "multer";
 import { createRequire } from "module";
-// ─── API v1 (JWT + PostgreSQL) ─────────────────────────────────────────────────
-import apiV1 from "./api/v1/index.js";
-// @ts-ignore
-import { setWAClient } from "./services/wa-notify.js";
-const _require = createRequire(import.meta.url);
-const { Client, LocalAuth } = _require("whatsapp-web.js");
 import qrcode from "qrcode";
 
+// ─── API v1 (JWT + SQLite) ─────────────────────────────────────────────────────
+import apiV1 from "./api/v1/index.js";
+// @ts-ignore – database.js has no TS declarations
+import db from "./database.js";
+import { setWAClient } from "./services/wa-notify.js";
+
+const _require = createRequire(import.meta.url);
+const { Client, LocalAuth } = _require("whatsapp-web.js");
+
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 
 app.use(cors());
 app.use(express.json());
 
-app.use((req, res, next) => {
+app.use((_req, res, next) => {
   res.setHeader("Cache-Control", "no-store");
   next();
 });
 
-// Simple JSON Database
-const DB_FILE = path.join(process.cwd(), "db.json");
 const UPLOADS_DIR = path.join(process.cwd(), "uploads");
-
 if (!fs.existsSync(UPLOADS_DIR)) {
-  fs.mkdirSync(UPLOADS_DIR);
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
 
-const initialData = {
-  users: [
-    { id: "1", username: "admin", password: "password", role: "admin", name: "Admin User" },
-    { id: "2", username: "tech1", password: "password", role: "technician", name: "Budi Technician" },
-    { id: "3", username: "tech2", password: "password", role: "technician", name: "Andi Technician" },
-    { id: "4", username: "vendor1", password: "password", role: "vendor", name: "Vendor Lapangan" },
-    { id: "5", username: "pengawas", password: "password", role: "supervisor", name: "Siti Pengawas" },
-    { id: "6", username: "superuser", password: "password", role: "superuser", name: "Super User" },
-    { id: "7", username: "superadmin", password: "password", role: "superuser", name: "Super Admin" },
-  ],
-  tickets: [],
-  nextDisplayId: 1, // Counter for human-readable ticket IDs
-  settings: {
-    whatsappGroup: "",
-    templateInstallation: "Tiket Pemasangan Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nPaket: {detail}\nTeknisi: {technician}{location}{link}",
-    templateMaintenance: "Tiket Maintenance Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nKendala: {detail}\nTeknisi: {technician}{location}{link}",
-    templateDismantle: "Tiket Dismantle Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nAlasan: {detail}\nTeknisi: {technician}{location}{link}",
-    templateClosed: "Tiket {id} Selesai!\nPelanggan: {customerName}\nStatus: Selesai\nTeknisi: {technician}\nLaporan: {report}{location}{link}",
-    mediaRetentionDays: 60,
-  },
-  logs: []
-};
-
-if (!fs.existsSync(DB_FILE)) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(initialData, null, 2));
-}
-
-function getDB() {
-  return JSON.parse(fs.readFileSync(DB_FILE, "utf-8"));
-}
-
-function saveDB(data: any) {
-  fs.writeFileSync(DB_FILE, JSON.stringify(data, null, 2));
-}
-
-function addLog(action: string, user: string, details: string) {
-  const db = getDB();
-  if (!db.logs) db.logs = [];
-  db.logs.unshift({
-    id: Date.now().toString(),
-    timestamp: new Date().toISOString(),
-    action,
-    user,
-    details
+function addLog(action: string, actor: string, details: string) {
+  db.logs.add(action, actor, details).catch((err: unknown) => {
+    console.error("[Log] Failed to write audit log:", err);
   });
-  // Keep only last 500 logs
-  if (db.logs.length > 500) db.logs = db.logs.slice(0, 500);
-  saveDB(db);
 }
 
 // ─── WhatsApp Service (whatsapp-web.js) ────────────────────────────────────────
@@ -97,7 +53,7 @@ let waInitializing: boolean = false;
 const waClient = new Client({
   authStrategy: new LocalAuth({ dataPath: path.join(process.cwd(), ".wwebjs_auth") }),
   webVersionCache: {
-    type: 'none',  // Always fetch fresh WA Web version – fixes r:r / getChats errors
+    type: "none",
   },
   puppeteer: {
     headless: true,
@@ -108,13 +64,12 @@ const waClient = new Client({
       "--disable-accelerated-2d-canvas",
       "--no-first-run",
       "--no-zygote",
-      "--disable-gpu"
-    ]
-  }
+      "--disable-gpu",
+    ],
+  },
 });
 
 waClient.on("qr", async (qr: string) => {
-  // Log at most once every 30s — whatsapp-web.js can emit QR repeatedly.
   const now = Date.now();
   if (now - waLastQrLogAt > 30000) {
     console.log("[WhatsApp] QR Code received – scan to connect.");
@@ -141,13 +96,12 @@ waClient.on("ready", () => {
   if (info) {
     waInfo = {
       pushname: info.pushname,
-      wid: info.wid?.user
+      wid: info.wid?.user,
     };
   }
-  // Register client with the shared notification service
   setWAClient(waClient);
   addLog("WA_CONNECTED", "System", `WhatsApp connected as ${waInfo.pushname || waInfo.wid || "unknown"}`);
-  // Pre-cache groups via direct Store access (avoids r:r from getChats)
+
   setTimeout(async () => {
     try {
       const groups = await getGroupsDirect();
@@ -171,10 +125,9 @@ waClient.on("disconnected", (reason: string) => {
   waInfo = {};
   waGroupsCache = [];
   waGroupsCachedAt = 0;
-  // Clear the shared notification service reference
   setWAClient(null);
   addLog("WA_DISCONNECTED", "System", `WhatsApp disconnected: ${reason}`);
-  // Auto-reinitialize after 10 seconds
+
   setTimeout(() => {
     startWAClient();
   }, 10000);
@@ -186,29 +139,6 @@ waClient.on("auth_failure", (msg: string) => {
   waQrDataUrl = null;
 });
 
-// Send message via whatsapp-web.js
-async function sendWhatsApp(to: string, message: string) {
-  if (waStatus !== "CONNECTED") {
-    console.log(`[WhatsApp] Skip send – not connected (status: ${waStatus}). Target: ${to}`);
-    return;
-  }
-  try {
-    // to can be phone number (e.g. "628xx") or group id (e.g. "120363xxx@g.us")
-    const chatId = to.includes("@") ? to : `${to}@c.us`;
-    console.log(`[WhatsApp] Sending message to chatId: ${chatId}`);
-
-    // Send directly — getChatById pre-check causes r:r errors on some WA Web versions
-    await waClient.sendMessage(chatId, message);
-    console.log(`[WhatsApp] Message sent successfully to ${chatId}`);
-    addLog("WA_SENT", "System", `Message sent to ${chatId}`);
-  } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : String(err);
-    console.error("[WhatsApp] Send error for", to, ":", errMsg);
-    addLog("WA_SEND_ERROR", "System", `Send failed to ${to}: ${errMsg}`);
-  }
-}
-
-// Initialize WA client (guarded so repeated triggers can't stack)
 function startWAClient() {
   if (waInitializing || waStatus === "CONNECTED") return;
   waInitializing = true;
@@ -226,88 +156,29 @@ function startWAClient() {
 console.log("[WhatsApp] Initializing client...");
 startWAClient();
 
-// ─── Message Template Helper ───────────────────────────────────────────────────
-function formatMessage(template: string, ticket: any, db: any, origin?: string) {
-  const typeLabel = ticket.type === "maintenance" ? "Maintenance" : ticket.type === "dismantle" ? "Dismantle / Pelepasan" : "Pemasangan Baru";
-  // The templates already contain labels ("Paket:", "Kendala:", "Alasan:"),
-  // so {detail} must be the raw value only to avoid duplicated prefixes.
-  const detailLabel = ticket.type === "maintenance" || ticket.type === "dismantle"
-    ? (ticket.issue || "")
-    : (ticket.package || "");
-  const locationMsg = ticket.locationUrl ? `\nLokasi: ${ticket.locationUrl}` : "";
-  
-  // Use displayId for both display and link so they match
-  const displayId = ticket.displayId || ticket.id;
-  const ticketLink = origin ? `\nLink Tiket: ${origin}/?ticketId=${displayId}` : "";
-  
-  // Resolve technician names
-  let techNames = "";
-  if (ticket.technicianId) {
-    const mainTech = db.users.find((u: any) => u.id === ticket.technicianId);
-    if (mainTech) techNames = mainTech.name;
-  }
-  if (ticket.assignedTechnicianIds && ticket.assignedTechnicianIds.length > 0) {
-    const otherTechs = db.users
-      .filter((u: any) => ticket.assignedTechnicianIds.includes(u.id))
-      .map((u: any) => u.name);
-    if (techNames) {
-      techNames = `${techNames}, ${otherTechs.join(", ")}`;
-    } else {
-      techNames = otherTechs.join(", ");
-    }
-  }
-
-  // Format media links
-  let mediaLinks = "";
-  if (ticket.attachments && ticket.attachments.length > 0) {
-    mediaLinks = ticket.attachments.map((a: any) => a.url).join("\n");
-  } else if (ticket.mediaUrl) {
-    mediaLinks = ticket.mediaUrl;
-  } else {
-    const singleLinks = [ticket.attachmentUrl, ticket.reportAttachmentUrl].filter(Boolean);
-    if (singleLinks.length > 0) {
-      mediaLinks = singleLinks.join("\n");
-    }
-  }
-
-  return template
-    .replace(/{type}/g, typeLabel)
-    .replace(/{id}/g, String(displayId))
-    .replace(/{customerName}/g, ticket.customerName || "")
-    .replace(/{address}/g, ticket.address || "")
-    .replace(/{detail}/g, detailLabel)
-    .replace(/{location}/g, locationMsg)
-    .replace(/{report}/g, ticket.report || "")
-    .replace(/{notes}/g, ticket.technicianNotes || "")
-    .replace(/{phone}/g, ticket.phone || "")
-    .replace(/{technician}/g, techNames)
-    .replace(/{media}/g, mediaLinks)
-    .replace(/{link}/g, ticketLink);
-}
-
 // ─── File Upload ───────────────────────────────────────────────────────────────
 const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
+  destination: (_req, _file, cb) => {
     cb(null, UPLOADS_DIR);
   },
-  filename: (req, file, cb) => {
+  filename: (_req, file, cb) => {
     const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
     cb(null, uniqueSuffix + "-" + file.originalname);
-  }
+  },
 });
 
-const upload = multer({ 
-  storage: storage,
-  limits: { fileSize: 10 * 1024 * 1024 } // 10MB
+const upload = multer({
+  storage,
+  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
 });
 
 app.post("/api/upload", upload.single("file"), (req, res) => {
   if (!req.file) {
     return res.status(400).json({ message: "No file uploaded" });
   }
-  res.json({ 
+  res.json({
     url: `/uploads/${req.file.filename}`,
-    name: req.file.originalname 
+    name: req.file.originalname,
   });
 });
 
@@ -316,12 +187,12 @@ app.use("/uploads", express.static(UPLOADS_DIR));
 // ─── URL Resolver Helper ───────────────────────────────────────────────────────
 async function resolveUrl(url: string): Promise<string> {
   if (!url) return url;
-  
-  const isShortened = 
-    url.includes("goo.gl") || 
-    url.includes("maps.app.goo.gl") || 
-    url.includes("bit.ly") || 
-    url.includes("t.co") || 
+
+  const isShortened =
+    url.includes("goo.gl") ||
+    url.includes("maps.app.goo.gl") ||
+    url.includes("bit.ly") ||
+    url.includes("t.co") ||
     url.includes("tinyurl.com");
 
   if (!isShortened) return url;
@@ -331,7 +202,7 @@ async function resolveUrl(url: string): Promise<string> {
       maxRedirects: 5,
       validateStatus: (status) => status >= 200 && status < 400,
     });
-    return response.request.res.responseUrl || url;
+    return response.request?.res?.responseUrl || url;
   } catch (err: unknown) {
     console.error("URL Resolve error:", err);
     return url;
@@ -346,42 +217,17 @@ app.get("/api/resolve-url", async (req, res) => {
   try {
     const resolvedUrl = await resolveUrl(url);
     res.json({ url: resolvedUrl });
-  } catch (err) {
+  } catch {
     res.status(500).json({ message: "Failed to resolve URL" });
   }
 });
 
 // ─── WhatsApp Monitoring API ───────────────────────────────────────────────────
-
-/** GET /api/whatsapp/status — Returns current WA connection status */
-app.get("/api/whatsapp/status", (req, res) => {
+app.get("/api/whatsapp/status", (_req, res) => {
   res.json({ status: waStatus, info: waInfo });
 });
 
-/** Get all models from a Backbone.js-style collection (handles both .models array and .getModelsArray()) */
-function getModels(coll: any): any[] {
-  if (!coll) return [];
-  if (Array.isArray(coll.models)) return coll.models;
-  if (typeof coll.getModelsArray === "function") return coll.getModelsArray();
-  if (typeof coll.toArray === "function") return coll.toArray();
-  return [];
-}
-
-/** Read a Backbone model attribute — tries .get(key) then direct property */
-function attr(model: any, key: string): any {
-  if (model == null) return undefined;
-  if (typeof model.get === "function") {
-    const v = model.get(key);
-    if (v !== undefined) return v;
-  }
-  return model[key];
-}
-
-/** Get groups from WA — reads directly from IndexedDB.
- *  The evaluate body is passed as a RAW STRING so esbuild never compiles it
- *  and cannot inject __name() or any other helpers into the browser context. */
 async function getGroupsDirect(): Promise<{ id: string; name: string; participants: number }[]> {
-  // language=JavaScript  (pure JS string — no TypeScript syntax)
   const script = `(async () => {
     var w = window;
 
@@ -443,7 +289,6 @@ async function getGroupsDirect(): Promise<{ id: string; name: string; participan
       return { id: serializeId(c.id), name: c.name || c.formattedTitle || c.subject || '', participants: parts };
     };
 
-    /* ── Path A: window.Store Backbone ── */
     if (w.Store) {
       var chatModels = getModelsArr(w.Store.Chat);
       var groupsA = chatModels.filter(function(c) {
@@ -458,7 +303,6 @@ async function getGroupsDirect(): Promise<{ id: string; name: string; participan
       if (groupsA.length > 0) return groupsA;
     }
 
-    /* ── Path B: model-storage IDB ── */
     var mdb = await idbOpen('model-storage');
     if (mdb) {
       var mStores = Array.from(mdb.objectStoreNames);
@@ -500,7 +344,6 @@ async function getGroupsDirect(): Promise<{ id: string; name: string; participan
       mdb.close();
     }
 
-    /* ── Path C: wawc IDB ── */
     var wdb = await idbOpen('wawc');
     if (wdb) {
       var wStores = Array.from(wdb.objectStoreNames);
@@ -521,8 +364,7 @@ async function getGroupsDirect(): Promise<{ id: string; name: string; participan
   return (waClient as any).pupPage.evaluate(script);
 }
 
-/** GET /api/whatsapp/qr — Returns the latest QR code data URL (if status is QR_READY) */
-app.get("/api/whatsapp/qr", (req, res) => {
+app.get("/api/whatsapp/qr", (_req, res) => {
   if (waStatus !== "QR_READY") {
     return res.status(404).json({ error: "No QR code available", status: waStatus });
   }
@@ -532,16 +374,14 @@ app.get("/api/whatsapp/qr", (req, res) => {
   res.json({ qr: waQrDataUrl, status: waStatus });
 });
 
-/** GET /api/whatsapp/groups — Returns list of groups the WA account is in */
 app.get("/api/whatsapp/groups", async (req, res) => {
   if (waStatus !== "CONNECTED") {
     return res.status(503).json({ error: "WhatsApp not connected", status: waStatus });
   }
-  const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes
+  const CACHE_TTL_MS = 5 * 60 * 1000;
   const forceRefresh = req.query.refresh === "1";
   const cacheAge = Date.now() - waGroupsCachedAt;
 
-  // Return cache if valid and no forced refresh
   if (!forceRefresh && waGroupsCache.length > 0 && cacheAge < CACHE_TTL_MS) {
     return res.json({ groups: waGroupsCache, cached: true, cachedAgoSec: Math.floor(cacheAge / 1000) });
   }
@@ -553,7 +393,6 @@ app.get("/api/whatsapp/groups", async (req, res) => {
       waGroupsCachedAt = Date.now();
       return res.json({ groups: waGroupsCache, cached: false });
     }
-    // Store empty — return stale cache or empty list
     if (waGroupsCache.length > 0) {
       return res.json({ groups: waGroupsCache, cached: true, stale: true, cachedAgoSec: Math.floor(cacheAge / 1000), warning: "Store returned empty, using cached data" });
     }
@@ -567,12 +406,10 @@ app.get("/api/whatsapp/groups", async (req, res) => {
   }
 });
 
-/** GET /api/whatsapp/debug-store — Diagnose WA page context and IDB stores */
-app.get("/api/whatsapp/debug-store", async (req, res) => {
+app.get("/api/whatsapp/debug-store", async (_req, res) => {
   if (waStatus !== "CONNECTED") {
     return res.status(503).json({ error: "WhatsApp not connected", status: waStatus });
   }
-  // String-based evaluate to avoid esbuild __name injection
   const debugScript = `(async () => {
     var w = window;
 
@@ -645,8 +482,7 @@ app.get("/api/whatsapp/debug-store", async (req, res) => {
   }
 });
 
-/** POST /api/whatsapp/logout — Logout from WhatsApp */
-app.post("/api/whatsapp/logout", async (req, res) => {
+app.post("/api/whatsapp/logout", async (_req, res) => {
   try {
     await waClient.logout();
     waStatus = "INITIALIZING";
@@ -659,8 +495,7 @@ app.post("/api/whatsapp/logout", async (req, res) => {
   }
 });
 
-/** POST /api/whatsapp/restart — Restart WhatsApp client */
-app.post("/api/whatsapp/restart", async (req, res) => {
+app.post("/api/whatsapp/restart", async (_req, res) => {
   try {
     waStatus = "INITIALIZING";
     waQrDataUrl = null;
@@ -676,307 +511,69 @@ app.post("/api/whatsapp/restart", async (req, res) => {
   }
 });
 
-// ─── API v1 Routes (JWT-protected, PostgreSQL-backed) ──────────────────────────
-// Mount BEFORE the legacy /api routes so /api/v1/* is handled first.
+// ─── API v1 Routes (JWT-protected, SQLite-backed) ──────────────────────────────
 app.use("/api/v1", apiV1);
 
-// ─── Legacy API Routes (JSON file–backed) ──────────────────────────────────────
+// ─── Cleanup Task (SQLite + uploads) ───────────────────────────────────────────
+async function cleanupOldData() {
+  try {
+    const threeMonthsAgo = new Date();
+    threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
+    const cutoff = threeMonthsAgo.toISOString().slice(0, 19).replace("T", " ");
 
-app.post("/api/login", (req, res) => {
-  const { username, password } = req.body;
-  const db = getDB();
-  const user = db.users.find((u: any) => u.username === username && u.password === password);
-  if (user) {
-    const { password, ...userWithoutPassword } = user;
-    addLog("LOGIN", user.name, `User ${user.username} logged in`);
-    res.json(userWithoutPassword);
-  } else {
-    res.status(401).json({ message: "Invalid credentials" });
-  }
-});
+    const delResult = await db.run(
+      `DELETE FROM tickets WHERE created_at < ?`,
+      [cutoff]
+    );
+    const deletedTickets = delResult.affectedRows;
+    if (deletedTickets > 0) {
+      console.log(`[Cleanup] Deleted ${deletedTickets} old ticket(s).`);
+    }
 
-app.get("/api/logs", (req, res) => {
-  const db = getDB();
-  res.json(db.logs || []);
-});
+    const appSettings = await db.settings.get();
+    const retentionDays = appSettings.mediaRetentionDays || 60;
+    const retentionDate = new Date();
+    retentionDate.setDate(retentionDate.getDate() - retentionDays);
 
-app.get("/api/tickets", (req, res) => {
-  const db = getDB();
-  const userId = req.query.userId as string;
-  const userRole = req.query.role as string;
-
-  let filteredTickets = db.tickets;
-
-  if (userId && (userRole === 'technician' || userRole === 'vendor')) {
-    filteredTickets = db.tickets.filter((t: any) => {
-      if (t.status === 'open' && (!t.assignedTechnicianIds || t.assignedTechnicianIds.length === 0)) {
-        return true;
+    fs.readdir(UPLOADS_DIR, (err, files) => {
+      if (err) {
+        console.error("[Cleanup] Error reading uploads directory:", err);
+        return;
       }
-      const isAssigned = t.assignedTechnicianIds?.includes(userId) || t.technicianId === userId;
-      return isAssigned;
-    });
-  }
 
-  res.json(filteredTickets);
-});
-
-app.post("/api/tickets", async (req, res) => {
-  const db = getDB();
-  
-  let locationUrl = req.body.locationUrl;
-  if (locationUrl) {
-    locationUrl = await resolveUrl(locationUrl);
-  }
-
-  // Initialize nextDisplayId if it doesn't exist (for backward compatibility)
-  if (!db.nextDisplayId) {
-    db.nextDisplayId = db.tickets.length + 1;
-  }
-
-  const newTicket = {
-    id: Date.now().toString(),
-    displayId: db.nextDisplayId,
-    createdAt: new Date().toISOString(),
-    status: "open",
-    ...req.body,
-    locationUrl
-  };
-  
-  // Increment the display ID counter
-  db.nextDisplayId++;
-  
-  db.tickets.push(newTicket);
-  saveDB(db);
-  addLog("TICKET_CREATE", req.body.createdBy || "System", `Created ticket #${newTicket.displayId} for ${newTicket.customerName}`);
-
-  const template = newTicket.type === "maintenance" 
-    ? (db.settings.templateMaintenance || "Tiket Maintenance Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nKendala: {detail}")
-    : newTicket.type === "dismantle"
-    ? (db.settings.templateDismantle || "Tiket Dismantle Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nAlasan: {detail}")
-    : (db.settings.templateInstallation || "Tiket Pemasangan Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nPaket: {detail}");
-  
-  const message = formatMessage(template, newTicket, db, req.headers.origin);
-
-  // Send to assigned technicians
-  if (newTicket.assignedTechnicianIds && newTicket.assignedTechnicianIds.length > 0) {
-    for (const techId of newTicket.assignedTechnicianIds) {
-      const tech = db.users.find((u: any) => u.id === techId);
-      if (tech && tech.phone) {
-        await sendWhatsApp(tech.phone, message);
-      }
-    }
-  } else if (newTicket.technicianId) {
-    const tech = db.users.find((u: any) => u.id === newTicket.technicianId);
-    if (tech && tech.phone) {
-      await sendWhatsApp(tech.phone, message);
-    }
-  }
-
-  // Send to group if configured
-  if (db.settings.whatsappGroup) {
-    await sendWhatsApp(db.settings.whatsappGroup, message);
-  }
-
-  res.json(newTicket);
-});
-
-app.post("/api/tickets/:id/resend-notification", async (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const ticket = db.tickets.find((t: any) => t.id === id);
-  
-  if (!ticket) {
-    return res.status(404).json({ message: "Ticket not found" });
-  }
-
-  const template = ticket.type === "maintenance"
-    ? (db.settings.templateMaintenance || "Tiket Maintenance Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nKendala: {detail}\nTeknisi: {technician}{location}{link}")
-    : ticket.type === "dismantle"
-    ? (db.settings.templateDismantle || "Tiket Dismantle Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nAlasan: {detail}\nTeknisi: {technician}{location}{link}")
-    : (db.settings.templateInstallation || "Tiket Pemasangan Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nPaket: {detail}\nTeknisi: {technician}{location}{link}");
-    
-  const message = `[REMINDER] ${formatMessage(template, ticket, db, req.headers.origin)}`;
-
-  if (db.settings.whatsappGroup) {
-    await sendWhatsApp(db.settings.whatsappGroup, message);
-    res.json({ message: "Notification resent to group" });
-  } else {
-    res.status(400).json({ message: "WhatsApp Group ID not configured" });
-  }
-});
-
-app.patch("/api/tickets/:id", async (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const index = db.tickets.findIndex((t: any) => t.id === id);
-  if (index !== -1) {
-    let updateData = { ...req.body };
-    if (updateData.locationUrl) {
-      updateData.locationUrl = await resolveUrl(updateData.locationUrl);
-    }
-    db.tickets[index] = { ...db.tickets[index], ...updateData };
-    saveDB(db);
-    addLog("TICKET_UPDATE", req.body.updatedBy || "System", `Updated ticket ${id} status to ${updateData.status || db.tickets[index].status}`);
-
-    if (req.body.status === "completed") {
-      const ticket = db.tickets[index];
-      const template = db.settings.templateClosed || "Tiket {id} Selesai!\nPelanggan: {customerName}\nStatus: Selesai\nLaporan: {report}";
-      const message = formatMessage(template, ticket, db, req.headers.origin);
-
-      if (db.settings.whatsappGroup) {
-        await sendWhatsApp(db.settings.whatsappGroup, message);
-      }
-      
-      console.log(`Ticket ${id} completed`);
-    }
-
-    res.json(db.tickets[index]);
-  } else {
-    res.status(404).json({ message: "Ticket not found" });
-  }
-});
-
-app.post("/api/tickets/:id/resolve-location", async (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const index = db.tickets.findIndex((t: any) => t.id === id);
-  if (index !== -1) {
-    const ticket = db.tickets[index];
-    if (ticket.locationUrl) {
-      ticket.locationUrl = await resolveUrl(ticket.locationUrl);
-      saveDB(db);
-      res.json(ticket);
-    } else {
-      res.status(400).json({ message: "No location URL to resolve" });
-    }
-  } else {
-    res.status(404).json({ message: "Ticket not found" });
-  }
-});
-
-app.delete("/api/tickets/:id", (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const initialLength = db.tickets.length;
-  db.tickets = db.tickets.filter((t: any) => t.id !== id);
-  if (db.tickets.length !== initialLength) {
-    saveDB(db);
-    res.json({ message: "Ticket deleted" });
-  } else {
-    res.status(404).json({ message: "Ticket not found" });
-  }
-});
-
-app.get("/api/users", (req, res) => {
-  const db = getDB();
-  const usersWithoutPasswords = db.users.map(({ password, ...user }: any) => user);
-  res.json(usersWithoutPasswords);
-});
-
-app.get("/api/technicians", (req, res) => {
-  const db = getDB();
-  const technicians = db.users
-    .filter((u: any) => u.role === "technician" || u.role === "vendor")
-    .map(({ password, ...user }: any) => ({ ...user }));
-  res.json(technicians);
-});
-
-app.post("/api/users", (req, res) => {
-  const db = getDB();
-  const newUser = { id: Date.now().toString(), ...req.body };
-  db.users.push(newUser);
-  saveDB(db);
-  const { password, ...userWithoutPassword } = newUser;
-  res.json(userWithoutPassword);
-});
-
-app.patch("/api/users/:id", (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const index = db.users.findIndex((u: any) => u.id === id);
-  if (index !== -1) {
-    const updateData = { ...req.body };
-    if (!updateData.password) {
-      delete updateData.password;
-    }
-    db.users[index] = { ...db.users[index], ...updateData };
-    saveDB(db);
-    const { password, ...userWithoutPassword } = db.users[index];
-    res.json(userWithoutPassword);
-  } else {
-    res.status(404).json({ message: "User not found" });
-  }
-});
-
-app.delete("/api/users/:id", (req, res) => {
-  const { id } = req.params;
-  const db = getDB();
-  const initialLength = db.users.length;
-  db.users = db.users.filter((u: any) => u.id !== id);
-  if (db.users.length !== initialLength) {
-    saveDB(db);
-    res.json({ message: "User deleted" });
-  } else {
-    res.status(404).json({ message: "User not found" });
-  }
-});
-
-app.get("/api/settings", (req, res) => {
-  const db = getDB();
-  res.json(db.settings);
-});
-
-app.post("/api/settings", (req, res) => {
-  const db = getDB();
-  db.settings = { ...db.settings, ...req.body };
-  saveDB(db);
-  res.json(db.settings);
-});
-
-// ─── Cleanup Task ──────────────────────────────────────────────────────────────
-function cleanupOldData() {
-  const db = getDB();
-  const threeMonthsAgo = new Date();
-  threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-  
-  const initialCount = db.tickets.length;
-  db.tickets = db.tickets.filter((t: any) => new Date(t.createdAt) >= threeMonthsAgo);
-  
-  if (db.tickets.length !== initialCount) {
-    saveDB(db);
-    console.log(`Cleaned up ${initialCount - db.tickets.length} old tickets.`);
-  }
-
-  const retentionDays = db.settings.mediaRetentionDays || 60;
-  const retentionDate = new Date();
-  retentionDate.setDate(retentionDate.getDate() - retentionDays);
-
-  fs.readdir(UPLOADS_DIR, (err, files) => {
-    if (err) {
-      console.error("Error reading uploads directory:", err);
-      return;
-    }
-
-    let deletedCount = 0;
-    files.forEach(file => {
-      const filePath = path.join(UPLOADS_DIR, file);
-      fs.stat(filePath, (err, stats) => {
-        if (err) return;
-        if (stats.mtime < retentionDate) {
-          fs.unlink(filePath, (err) => {
-            if (!err) deletedCount++;
-          });
-        }
+      files.forEach((file) => {
+        const filePath = path.join(UPLOADS_DIR, file);
+        fs.stat(filePath, (statErr, stats) => {
+          if (statErr) return;
+          if (stats.mtime < retentionDate) {
+            fs.unlink(filePath, () => {});
+          }
+        });
       });
     });
-  });
+  } catch (err) {
+    console.error("[Cleanup] Failed:", err);
+  }
 }
 
 cleanupOldData();
 setInterval(cleanupOldData, 24 * 60 * 60 * 1000);
 
+// ─── Graceful Shutdown ─────────────────────────────────────────────────────────
+async function shutdown(signal: string) {
+  console.log(`\n[Server] Received ${signal}, closing SQLite connection...`);
+  await db.close();
+  process.exit(0);
+}
+process.on("SIGINT", () => { void shutdown("SIGINT"); });
+process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
+
 // ─── Vite / Static Frontend ────────────────────────────────────────────────────
 async function startServer() {
+  // Ensure SQLite DB & default seed are initialized on startup
+  await db.ping();
+  console.log(`[DB] Connected to SQLite (${db.dbFile})`);
+
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -986,7 +583,7 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }

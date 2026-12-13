@@ -43,7 +43,7 @@ export function getWAClient(): any {
 async function getSetting(key: string): Promise<string> {
   try {
     const rows = await db.query(
-      `SELECT value FROM settings WHERE key = $1`,
+      `SELECT value FROM settings WHERE key = ?`,
       [key]
     );
     return rows[0]?.value ?? "";
@@ -59,7 +59,7 @@ async function resolveNames(userIds: (string | number)[]): Promise<string[]> {
   if (!userIds.length) return [];
   
   try {
-    const placeholders = userIds.map((_, i) => `$${i + 1}`).join(", ");
+    const placeholders = userIds.map(() => "?").join(", ");
     const rows = await db.query(
       `SELECT name FROM users WHERE id IN (${placeholders})`,
       userIds

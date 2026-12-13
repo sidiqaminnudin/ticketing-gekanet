@@ -3,22 +3,18 @@ build/
 dist/
 coverage/
 uploads/
+data/
 db.json
 .wwebjs_auth/
+.wwebjs_cache/
 .DS_Store
 *.log
 .env*
 !.env.example
 
-# Local development database (SQLite, created by `npm run dev`)
-local.db
-local.db-*
+# SQLite database files (including WAL/SHM sidecar files)
+*.db
+*.db-*
 *.sqlite
 *.sqlite3
-
-# SQL migration artifacts — ignore local DB dumps but keep schema.sql
-*.sql.bak
-db-dump-*.sql
-
-# db.json backups created by migrate-display-id.js
-db.json.backup.*
+*.sqlite-*

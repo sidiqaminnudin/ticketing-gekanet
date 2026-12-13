@@ -32,17 +32,17 @@ The system is a monorepo containing both the React SPA frontend and the Node.js 
 │                      └──────────────┬───────────────────┘   │
 │                                     │                        │
 │   ┌─────────────────────────────────▼───────────────────┐   │
-│   │              database.js (pg Pool)                  │   │
-│   │          PostgreSQL Connection Pool                 │   │
-│   │              min:2  max:10                          │   │
+│   │             database.js (node:sqlite)               │   │
+│   │          SQLite Embedded Connection (WAL)           │   │
 │   └─────────────────────────────────┬───────────────────┘   │
 └─────────────────────────────────────┼─────────────────────-─┘
-                                      │ SQL / TCP
+                                      │ Local File I/O
                                       ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                PostgreSQL 13+ Database                      │
+│                   SQLite Database File                      │
+│                   (./data/ticketing.db)                     │
 │    roles │ users │ tickets │ ticket_technicians             │
-│    settings │ logs                                          │
+│    ticket_attachments │ settings │ logs                     │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -76,7 +76,7 @@ The system is a monorepo containing both the React SPA frontend and the Node.js 
 | Auth | jsonwebtoken (JWT HS256) | Stateless, no session store |
 | Passwords | bcrypt | (Production — migration used plain text) |
 | File uploads | multer v2 | Disk storage, 10 MB limit |
-| DB driver | pg (node-postgres) | Connection pool |
+| DB driver | `node:sqlite` (Node.js 22+ built-in) | Embedded SQLite, WAL mode |
 | WhatsApp | whatsapp-web.js | Browser-based WA Web automation |
 | AI | @google/genai | Google Gemini integration (planned) |
 
@@ -84,13 +84,15 @@ The system is a monorepo containing both the React SPA frontend and the Node.js 
 
 ### 2.3 Database
 
-PostgreSQL 13+ with the following design principles:
-- `BIGINT` primary keys sourced from JavaScript `Date.now()` timestamps (preserves legacy IDs from JSON migration)
-- `TIMESTAMPTZ` for all timestamps (timezone-aware, stored as UTC)
-- `CHECK` constraints replace MySQL `ENUM` types
-- `set_updated_at()` trigger function keeps `updated_at` accurate automatically
-- Foreign key constraints with `ON DELETE CASCADE` where appropriate
-- Indexes on all frequently-filtered columns (`status`, `type`, `created_at`, `role_id`)
+SQLite (via Node.js built-in `node:sqlite`) with the following design principles:
+- `INTEGER PRIMARY KEY AUTOINCREMENT` on `roles`, `users`, `tickets`, `ticket_attachments`, and `logs`
+- `external_id` virtual generated column mirroring `tickets.id` for clean sequential ticket numbers
+- `TEXT` ISO/UTC timestamps using `CURRENT_TIMESTAMP`
+- `CHECK` constraints for `tickets.type` and `tickets.status`
+- `AFTER UPDATE` triggers keep `updated_at` accurate automatically
+- `PRAGMA foreign_keys = ON` and `PRAGMA journal_mode = WAL` enabled on startup
+- Foreign key constraints with `ON DELETE CASCADE` on `ticket_technicians` and `ticket_attachments`
+- Indexes on frequently-filtered columns (`status`, `type`, `created_at`, `role_id`)
 
 ---
 
@@ -247,7 +249,7 @@ sequenceDiagram
     participant E as Express Server
     participant M as requireAuth Middleware
     participant R as RBAC Middleware
-    participant D as PostgreSQL
+    participant D as SQLite
 
     B->>E: POST /api/v1/auth/login {username, password}
     E->>D: SELECT users JOIN roles WHERE username=?
@@ -289,7 +291,7 @@ graph TD
     end
 
     subgraph "Data Layer"
-        O[(PostgreSQL)]
+        O[(SQLite)]
         P[/uploads/ files]
     end
 
@@ -310,18 +312,12 @@ graph TD
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
-| `DB_HOST` | Yes | `localhost` | PostgreSQL host |
-| `DB_PORT` | No | `5432` | PostgreSQL port |
-| `DB_NAME` | Yes | — | Database name |
-| `DB_USER` | Yes | — | DB username |
-| `DB_PASSWORD` | Yes | — | DB password |
-| `DB_POOL_MIN` | No | `2` | Pool minimum connections |
-| `DB_POOL_MAX` | No | `10` | Pool maximum connections |
+| `DB_FILE` | No | `./data/ticketing.db` | Path to SQLite database file |
 | `JWT_SECRET` | Yes | (insecure default) | JWT signing secret (min 32 chars) |
 | `JWT_EXPIRES` | No | `8h` | JWT token lifetime |
-| `PORT` | No | `3001` | Express listen port |
+| `PORT` | No | `3000` | Express listen port |
+| `APP_URL` | No | `http://localhost:3000` | Public app URL for ticket links |
 | `NODE_ENV` | No | `development` | `development` or `production` |
-| `VITE_API_BASE` | No | `` | Frontend API base URL |
 
 ---
 
@@ -334,12 +330,11 @@ Internet
 [Nginx / Reverse Proxy]
     │
     ├── /* ──────────► /dist (static React SPA)
-    └── /api/*  ─────► Node.js :3001 (Express)
+    └── /api/*  ─────► Node.js :3000 (Express)
     └── /uploads/* ──► /var/app/uploads (file storage)
          │
          ▼
-    PostgreSQL :5432
+    SQLite (./data/ticketing.db)
 ```
 
-- **Staging:** Single VPS, both Node.js and PostgreSQL on the same host.
-- **Production:** Separate database server (managed PostgreSQL preferred), Node.js behind Nginx, SSL via Let's Encrypt.
+- **Single VPS / Server:** Node.js + embedded SQLite file (WAL mode) behind Nginx with SSL via Let's Encrypt, plus periodic file backups of `data/ticketing.db`.

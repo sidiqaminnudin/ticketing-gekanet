@@ -157,19 +157,18 @@ Append-only log of all significant actions:
 - File uploads limited to 10 MB, stored outside web root
 
 ### 6.2 Performance
-- API response time < 200 ms for ticket list (PostgreSQL indexed queries)
-- Connection pooling: min 2, max 10 connections (configurable via env)
+- API response time < 50 ms for ticket list (SQLite indexed queries with WAL mode)
 - Frontend served as static SPA in production (no SSR overhead)
 - WhatsApp send operations are fire-and-forget (non-blocking to HTTP response)
 
 ### 6.3 Reliability
-- PostgreSQL as primary datastore (ACID-compliant)
+- SQLite (WAL mode, foreign keys enforced) as primary datastore (ACID-compliant)
 - WhatsApp client auto-reinitializes 10 seconds after disconnect
 - Group list cached for 5 minutes to avoid repeated IDB reads
 
 ### 6.4 Scalability
-- Connection pool configurable via `DB_POOL_MAX` environment variable
-- Stateless API (JWT) — can run behind a load balancer
+- Zero-config embedded SQLite database (`DB_FILE`) with WAL mode for concurrent reads
+- Stateless API (JWT)
 - File storage path configurable (future: S3-compatible object storage)
 
 ### 6.5 Usability

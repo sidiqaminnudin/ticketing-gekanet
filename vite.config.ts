@@ -26,12 +26,15 @@ export default defineConfig(({mode}) => {
           '**/.wwebjs_cache/**',
           '**/uploads/**',
           '**/data/**',
+          '**/*.db',
+          '**/*.db-*',
+          '**/*.sqlite*',
         ],
       },
       proxy: {
         // Forward all /api requests to the Express backend during dev
         '/api': {
-          target: `http://localhost:${env.PORT || 3001}`,
+          target: `http://localhost:${env.PORT || 3000}`,
           changeOrigin: true,
         },
       },

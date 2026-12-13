@@ -1413,18 +1413,21 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                                   e.preventDefault();
                                   setIsResolving(true);
                                   try {
-                                    const res = await fetch(`/api/tickets/${selectedTicket.id}/resolve-location`, {
-                                      method: 'POST'
-                                    });
-                                    if (res.ok) {
-                                      const updatedTicket = await res.json();
-                                      setSelectedTicket(updatedTicket);
+                                    const res = await api.post(`/tickets/${selectedTicket.id}/resolve-location`);
+                                    const updatedTicket = res.data?.data ?? res.data;
+                                    if (updatedTicket) {
+                                      setSelectedTicket({
+                                        ...updatedTicket,
+                                        id: String(updatedTicket.id),
+                                        displayId: updatedTicket.displayId ?? updatedTicket.externalId,
+                                      });
                                       onRefresh();
                                     } else {
                                       alert('Gagal memperbarui link lokasi');
                                     }
                                   } catch (err) {
                                     console.error(err);
+                                    alert('Gagal memperbarui link lokasi');
                                   } finally {
                                     setIsResolving(false);
                                   }
@@ -2946,25 +2949,21 @@ function UsersView({ users, onRefresh }: { users: User[]; onRefresh: () => void 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const url = editingUser ? `/api/users/${editingUser.id}` : '/api/users';
-      const method = editingUser ? 'PATCH' : 'POST';
-
       // If editing and password is empty, don't send it to the server
       const dataToSend = { ...formData };
       if (editingUser && !dataToSend.password) {
         delete (dataToSend as any).password;
       }
 
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(dataToSend)
-      });
-      if (res.ok) {
-        setIsModalOpen(false);
-        setEditingUser(null);
-        onRefresh();
+      if (editingUser) {
+        await api.patch(`/users/${editingUser.id}`, dataToSend);
+      } else {
+        await api.post('/users', dataToSend);
       }
+
+      setIsModalOpen(false);
+      setEditingUser(null);
+      onRefresh();
     } catch (err) {
       console.error(err);
     }
@@ -2973,10 +2972,8 @@ function UsersView({ users, onRefresh }: { users: User[]; onRefresh: () => void 
   const handleDeleteUser = async (id: string) => {
     if (!confirm('Apakah Anda yakin ingin menghapus user ini?')) return;
     try {
-      const res = await fetch(`/api/users/${id}`, { method: 'DELETE' });
-      if (res.ok) {
-        onRefresh();
-      }
+      await api.delete(`/users/${id}`);
+      onRefresh();
     } catch (err) {
       console.error(err);
     }
@@ -3791,21 +3788,11 @@ function LogsView() {
   const fetchLogs = async () => {
     setLoading(true);
     try {
-      // Canonical audit log (v1) — `actor` is the logged-in username.
       const res = await api.get<{ data: any[] }>('/logs', { params: { limit: 500 } });
       const rows = (res.data as any)?.data ?? [];
       setLogs(Array.isArray(rows) ? rows : []);
     } catch (err) {
-      // Fallback to the legacy log store when the v1 API/DB is unavailable.
-      try {
-        const res = await fetch('/api/logs');
-        if (res.ok) {
-          const legacy = await res.json();
-          setLogs((legacy || []).map((l: any) => ({ ...l, actor: l.actor ?? l.user })));
-        }
-      } catch (fallbackErr) {
-        console.error(fallbackErr);
-      }
+      console.error(err);
     } finally {
       setLoading(false);
     }

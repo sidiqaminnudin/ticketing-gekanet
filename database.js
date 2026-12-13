@@ -1,33 +1,17 @@
 /**
  * database.js
  * ============
- * SQL connection layer that replaces the JSON flat-file database (db.json).
- *
- * Supports three drivers, selected via the DB_DRIVER environment variable:
- *   - sqlite  → built-in local file DB (default for development, no server)
- *   - pg      → PostgreSQL  (recommended for deploy/production)
- *   - mysql2  → MySQL/MariaDB (alternative deploy target)
- *
- * When NODE_ENV is NOT "production" the default driver is "sqlite" so the app
- * runs locally with zero external setup. Set DB_DRIVER explicitly to override.
+ * SQLite database connection layer powered by Node's built-in `node:sqlite`.
  *
  * Environment variables (.env):
- *   DB_DRIVER     = sqlite | pg | mysql2   (default: sqlite in dev, pg in prod)
- *   DB_FILE       = ./local.db             (sqlite only)
- *   DB_HOST       = 127.0.0.1
- *   DB_PORT       = 3306 | 5432
- *   DB_USER       = root | postgres
- *   DB_PASSWORD   = yourpassword
- *   DB_NAME       = ticketing_gekanet
- *   DB_POOL_MIN   = 2
- *   DB_POOL_MAX   = 10
+ *   DB_FILE = ./data/ticketing.db   (default SQLite database file path)
  *
  * Usage:
  *   import db from "./database.js";
  *
- *   const rows    = await db.query("SELECT * FROM tickets WHERE status = ?", ["open"]);
- *   const user    = await db.users.findByUsername("admin");
- *   const tickets = await db.tickets.findAll({ role: "technician", userId: "123" });
+ *   const rows     = await db.query("SELECT * FROM tickets WHERE status = ?", ["open"]);
+ *   const users    = await db.users.findAll();
+ *   const tickets  = await db.tickets.findAll({ role: "technician", userId: "2" });
  *   const settings = await db.settings.get();
  */
 
@@ -50,8 +34,10 @@ function loadEnv(filePath = path.join(__dirname, ".env")) {
     if (eqIndex === -1) continue;
     const key   = trimmed.slice(0, eqIndex).trim();
     let   value = trimmed.slice(eqIndex + 1).trim();
-    if ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))) {
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
       value = value.slice(1, -1);
     }
     if (!process.env[key]) process.env[key] = value;
@@ -60,119 +46,135 @@ function loadEnv(filePath = path.join(__dirname, ".env")) {
 loadEnv();
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-// Driver selection:
-//   - "sqlite" → built-in local database file (no server needed) — used for
-//                local development / `npm run dev` by default.
-//   - "pg"     → PostgreSQL  (recommended for deploy/production)
-//   - "mysql2" → MySQL / MariaDB (alternative deploy target)
-//
-// In development (NODE_ENV !== "production") the default is "sqlite" so the app
-// works out-of-the-box. In production the default is "pg" and MUST be configured
-// through environment variables (.env / deployment secrets).
-const NODE_ENV  = process.env.NODE_ENV || "development";
-const DRIVER    = (process.env.DB_DRIVER ||
-                   (NODE_ENV === "production" ? "pg" : "sqlite")).toLowerCase();
-const DB_HOST   =  process.env.DB_HOST     || "127.0.0.1";
-const DB_PORT   =  parseInt(process.env.DB_PORT || (DRIVER === "pg" ? "5432" : "3306"), 10);
-const DB_USER   =  process.env.DB_USER     || (DRIVER === "pg" ? "postgres" : "root");
-const DB_PASS   =  process.env.DB_PASSWORD || "";
-const DB_NAME   =  process.env.DB_NAME     || "ticketing_gekanet";
-const POOL_MIN  =  parseInt(process.env.DB_POOL_MIN || "2",  10);
-const POOL_MAX  =  parseInt(process.env.DB_POOL_MAX || "10", 10);
+const DRIVER = "sqlite";
+const rawDbFile = process.env.DB_FILE || path.join(__dirname, "data", "ticketing.db");
+const SQLITE_FILE = rawDbFile === ":memory:"
+  ? ":memory:"
+  : path.isAbsolute(rawDbFile)
+    ? rawDbFile
+    : path.resolve(__dirname, rawDbFile);
 
-// Local SQLite file (only used when DRIVER === "sqlite"). Never commit this file.
-const SQLITE_FILE = process.env.DB_FILE ||
-                    process.env.DB_SQLITE_FILE ||
-                    path.join(__dirname, "local.db");
-
-// ─── Driver-specific SQL fragments ───────────────────────────────────────────
-// GROUP_CONCAT (MySQL/SQLite) vs STRING_AGG (PostgreSQL)
-const SQL_GROUP_CONCAT = DRIVER === "pg"
-  ? "STRING_AGG(tt.user_id::TEXT, ',')"
-  : DRIVER === "sqlite"
-    ? "group_concat(tt.user_id, ',')"
-    : "GROUP_CONCAT(tt.user_id)";
-
-// INSERT OR IGNORE duplicate rows
-const SQL_INSERT_OR_IGNORE = (table, cols, placeholders) =>
-  DRIVER === "pg"
-    ? `INSERT INTO ${table} (${cols}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`
-    : DRIVER === "sqlite"
-      ? `INSERT INTO ${table} (${cols}) VALUES (${placeholders}) ON CONFLICT DO NOTHING`
-      : `INSERT IGNORE INTO ${table} (${cols}) VALUES (${placeholders})`;
-
-// ─── SQLite driver (local development) ───────────────────────────────────────
-// Uses Node's built-in `node:sqlite` module (no extra npm dependency and no
-// external database server). The DB file is created on first use and keeps all
-// data local to this machine. It is excluded via .gitignore.
+// ─── SQLite singleton ─────────────────────────────────────────────────────────
 let _sqlite = null;
 
 function getSqlite() {
   if (_sqlite) return _sqlite;
 
+  if (SQLITE_FILE !== ":memory:") {
+    const dir = path.dirname(SQLITE_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  }
+
   const { DatabaseSync } = _require("node:sqlite");
   _sqlite = new DatabaseSync(SQLITE_FILE);
-  initSqliteSchema(_sqlite);
+  _sqlite.exec("PRAGMA foreign_keys = ON;");
+  _sqlite.exec("PRAGMA busy_timeout = 5000;");
+  if (SQLITE_FILE !== ":memory:") {
+    _sqlite.exec("PRAGMA journal_mode = WAL;");
+  }
+
+  initSchema(_sqlite);
   return _sqlite;
 }
 
-function initSqliteSchema(db) {
+function initSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS roles (
       id          INTEGER PRIMARY KEY AUTOINCREMENT,
-      name        TEXT NOT NULL UNIQUE,
-      description TEXT NOT NULL DEFAULT '',
-      created_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      name        TEXT    NOT NULL UNIQUE,
+      description TEXT    NOT NULL DEFAULT '',
+      created_at  TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
     CREATE TABLE IF NOT EXISTS users (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
-      username      TEXT NOT NULL UNIQUE,
-      password_hash TEXT NOT NULL,
+      username      TEXT    NOT NULL UNIQUE,
+      password_hash TEXT    NOT NULL,
       role_id       INTEGER NOT NULL,
-      name          TEXT NOT NULL,
-      phone         TEXT NULL DEFAULT NULL,
+      name          TEXT    NOT NULL,
+      phone         TEXT    NULL DEFAULT NULL,
       is_active     INTEGER NOT NULL DEFAULT 1,
-      created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      created_at    TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at    TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (role_id) REFERENCES roles (id) ON UPDATE CASCADE ON DELETE RESTRICT
     );
 
+    CREATE INDEX IF NOT EXISTS idx_users_role_id  ON users (role_id);
+    CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
+
+    CREATE TRIGGER IF NOT EXISTS trg_users_updated_at
+    AFTER UPDATE ON users
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+    BEGIN
+      UPDATE users SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+    END;
+
     CREATE TABLE IF NOT EXISTS tickets (
-      id               INTEGER PRIMARY KEY AUTOINCREMENT,
-      external_id      INTEGER GENERATED ALWAYS AS (id) VIRTUAL,
-      created_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      updated_at       TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      completed_at     TEXT NULL DEFAULT NULL,
-      type             TEXT NOT NULL DEFAULT 'maintenance',
-      status           TEXT NOT NULL DEFAULT 'open',
-      customer_name    TEXT NOT NULL DEFAULT '',
-      address          TEXT NOT NULL DEFAULT '',
-      location_url     TEXT NULL DEFAULT NULL,
-      phone            TEXT NOT NULL DEFAULT '',
-      issue            TEXT NULL DEFAULT NULL,
-      package_name     TEXT NULL DEFAULT NULL,
-      notes            TEXT NULL DEFAULT NULL,
-      report           TEXT NULL DEFAULT NULL,
-      technician_notes TEXT NULL DEFAULT NULL,
-      billing_entered  INTEGER NOT NULL DEFAULT 0,
-      created_by       TEXT NOT NULL DEFAULT 'system'
+      id                     INTEGER PRIMARY KEY AUTOINCREMENT,
+      external_id            INTEGER GENERATED ALWAYS AS (id) VIRTUAL,
+      created_at             TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at             TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      completed_at           TEXT    NULL DEFAULT NULL,
+      type                   TEXT    NOT NULL DEFAULT 'maintenance'
+                               CHECK (type IN ('installation', 'maintenance', 'dismantle')),
+      status                 TEXT    NOT NULL DEFAULT 'open'
+                               CHECK (status IN ('open', 'in-progress', 'completed', 'cancelled')),
+      customer_name          TEXT    NOT NULL DEFAULT '',
+      address                TEXT    NOT NULL DEFAULT '',
+      location_url           TEXT    NULL DEFAULT NULL,
+      phone                  TEXT    NOT NULL DEFAULT '',
+      issue                  TEXT    NULL DEFAULT NULL,
+      package_name           TEXT    NULL DEFAULT NULL,
+      notes                  TEXT    NULL DEFAULT NULL,
+      attachment_url         TEXT    NULL DEFAULT NULL,
+      attachment_name        TEXT    NULL DEFAULT NULL,
+      report                 TEXT    NULL DEFAULT NULL,
+      technician_notes       TEXT    NULL DEFAULT NULL,
+      report_attachment_url  TEXT    NULL DEFAULT NULL,
+      report_attachment_name TEXT    NULL DEFAULT NULL,
+      billing_entered        INTEGER NOT NULL DEFAULT 0,
+      created_by             TEXT    NOT NULL DEFAULT 'system'
     );
+
+    CREATE INDEX IF NOT EXISTS idx_tickets_status     ON tickets (status);
+    CREATE INDEX IF NOT EXISTS idx_tickets_type       ON tickets (type);
+    CREATE INDEX IF NOT EXISTS idx_tickets_created_at ON tickets (created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_tickets_created_by ON tickets (created_by);
+
+    CREATE TRIGGER IF NOT EXISTS trg_tickets_updated_at
+    AFTER UPDATE ON tickets
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+    BEGIN
+      UPDATE tickets SET updated_at = CURRENT_TIMESTAMP WHERE id = OLD.id;
+    END;
 
     CREATE TABLE IF NOT EXISTS ticket_technicians (
       ticket_id   INTEGER NOT NULL,
       user_id     INTEGER NOT NULL,
-      assigned_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      PRIMARY KEY (ticket_id, user_id)
+      assigned_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (ticket_id, user_id),
+      FOREIGN KEY (ticket_id) REFERENCES tickets (id) ON DELETE CASCADE ON UPDATE CASCADE,
+      FOREIGN KEY (user_id)   REFERENCES users (id)   ON DELETE CASCADE ON UPDATE CASCADE
     );
+
+    CREATE INDEX IF NOT EXISTS idx_tt_user_id   ON ticket_technicians (user_id);
+    CREATE INDEX IF NOT EXISTS idx_tt_ticket_id ON ticket_technicians (ticket_id);
 
     CREATE TABLE IF NOT EXISTS ticket_attachments (
       id            INTEGER PRIMARY KEY AUTOINCREMENT,
       ticket_id     INTEGER NOT NULL,
-      url           TEXT NOT NULL,
-      original_name TEXT NOT NULL DEFAULT '',
-      mime_type     TEXT NOT NULL DEFAULT '',
-      created_at    TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      url           TEXT    NOT NULL,
+      original_name TEXT    NOT NULL DEFAULT '',
+      mime_type     TEXT    NOT NULL DEFAULT '',
+      created_at    TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (ticket_id) REFERENCES tickets (id) ON DELETE CASCADE ON UPDATE CASCADE
     );
+
+    CREATE INDEX IF NOT EXISTS idx_ta_ticket_id ON ticket_attachments (ticket_id);
 
     CREATE TABLE IF NOT EXISTS settings (
       key         TEXT PRIMARY KEY,
@@ -181,20 +183,50 @@ function initSqliteSchema(db) {
       updated_at  TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TRIGGER IF NOT EXISTS trg_settings_updated_at
+    AFTER UPDATE ON settings
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+    BEGIN
+      UPDATE settings SET updated_at = CURRENT_TIMESTAMP WHERE key = OLD.key;
+    END;
+
     CREATE TABLE IF NOT EXISTS logs (
       id        INTEGER PRIMARY KEY AUTOINCREMENT,
-      timestamp TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      action    TEXT NOT NULL,
-      actor     TEXT NOT NULL DEFAULT 'System',
-      details   TEXT NOT NULL DEFAULT ''
+      timestamp TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      action    TEXT    NOT NULL,
+      actor     TEXT    NOT NULL DEFAULT 'System',
+      details   TEXT    NOT NULL DEFAULT ''
     );
+
+    CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs (timestamp DESC);
+    CREATE INDEX IF NOT EXISTS idx_logs_action    ON logs (action);
   `);
 
-  seedSqlite(db);
+  ensureTicketColumns(db);
+  seedDefaults(db);
 }
 
-function seedSqlite(db) {
-  // Seed roles (IDs match the migration mapping in migrate-data.js)
+/** Add attachment columns automatically if opening an older SQLite DB file. */
+function ensureTicketColumns(db) {
+  const existing = new Set(
+    db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name)
+  );
+  const additions = [
+    ["attachment_url", "TEXT NULL DEFAULT NULL"],
+    ["attachment_name", "TEXT NULL DEFAULT NULL"],
+    ["report_attachment_url", "TEXT NULL DEFAULT NULL"],
+    ["report_attachment_name", "TEXT NULL DEFAULT NULL"],
+  ];
+  for (const [col, def] of additions) {
+    if (!existing.has(col)) {
+      db.exec(`ALTER TABLE tickets ADD COLUMN ${col} ${def}`);
+    }
+  }
+}
+
+function seedDefaults(db) {
+  // 1. Seed roles
   const roleCount = db.prepare("SELECT COUNT(*) AS c FROM roles").get().c;
   if (!roleCount) {
     db.exec(`
@@ -207,7 +239,7 @@ function seedSqlite(db) {
     `);
   }
 
-  // Seed default users (plain-text passwords — dev only)
+  // 2. Seed default users
   const userCount = db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
   if (!userCount) {
     const insertUser = db.prepare(
@@ -226,47 +258,25 @@ function seedSqlite(db) {
     for (const row of seedUsers) insertUser.run(...row);
   }
 
-  // Seed default settings (key-value)
-  const settingCount = db.prepare("SELECT COUNT(*) AS c FROM settings").get().c;
-  if (!settingCount) {
-    const defaults = getDefaultSettings();
-    const insertSetting = db.prepare(
-      `INSERT INTO settings (key, value, description) VALUES (?, ?, ?)`
-    );
-    const rows = [
-      ["whatsapp_group",        defaults.whatsappGroup,        "WhatsApp group link or number for notifications"],
-      ["template_installation", defaults.templateInstallation, "WA message template for installation tickets"],
-      ["template_maintenance",  defaults.templateMaintenance,  "WA message template for maintenance tickets"],
-      ["template_dismantle",    defaults.templateDismantle,    "WA message template for dismantle tickets"],
-      ["template_closed",       defaults.templateClosed,       "WA message template for closed tickets"],
-      ["media_retention_days",  "60",                          "Number of days to retain uploaded media files"],
-    ];
-    for (const row of rows) insertSetting.run(...row);
-  }
+  // 3. Seed default settings (key-value)
+  const defaults = getDefaultSettings();
+  const insertSetting = db.prepare(
+    `INSERT OR IGNORE INTO settings (key, value, description) VALUES (?, ?, ?)`
+  );
+  const rows = [
+    ["whatsapp_group",        defaults.whatsappGroup,             "WhatsApp group ID or number for notifications"],
+    ["template_installation", defaults.templateInstallation,      "WA message template for installation tickets"],
+    ["template_maintenance",  defaults.templateMaintenance,       "WA message template for maintenance tickets"],
+    ["template_dismantle",    defaults.templateDismantle,         "WA message template for dismantle tickets"],
+    ["template_closed",       defaults.templateClosed,            "WA message template for closed tickets"],
+    ["media_retention_days",  String(defaults.mediaRetentionDays),"Number of days to retain uploaded media files"],
+  ];
+  for (const row of rows) insertSetting.run(...row);
 }
 
-/** Rewrite common PostgreSQL constructs into SQLite-compatible SQL. */
-function translateSqlForSqlite(sql) {
-  return sql
-    .replace(/::\s*[A-Za-z_]+/g, "")                 // strip casts: ::TEXT, ::INTEGER
-    .replace(/\bSTRING_AGG\s*\(/gi, "group_concat(") // STRING_AGG → group_concat
-    .replace(/\bNOW\s*\(\s*\)/gi, "CURRENT_TIMESTAMP")
-    .replace(/\bILIKE\b/gi, "LIKE");                 // LIKE is case-insensitive (ASCII) in SQLite
-}
-
-/** Convert $1, $2, … placeholders to positional "?" for node:sqlite. */
-function bindSqliteParams(sql, params) {
-  const order = [];
-  const text = sql.replace(/\$(\d+)/g, (_m, n) => {
-    order.push(Number(n));
-    return "?";
-  });
-  if (!order.length) return { text, params };
-  return { text, params: order.map((n) => params[n - 1]) };
-}
-
-/** node:sqlite only accepts string/number/bigint/null/buffer bind values. */
-function sanitizeSqliteParams(params) {
+// ─── Core query helpers ───────────────────────────────────────────────────────
+/** node:sqlite only accepts string/number/bigint/null/Uint8Array bind values. */
+function sanitizeParams(params) {
   return params.map((v) => {
     if (typeof v === "boolean") return v ? 1 : 0;
     if (v instanceof Date) return v.toISOString();
@@ -275,21 +285,44 @@ function sanitizeSqliteParams(params) {
   });
 }
 
-async function sqliteQuery(sql, params = []) {
+/**
+ * Execute a parameterised SQLite query using `?` placeholders.
+ * For SELECT / WITH / PRAGMA / RETURNING queries, returns an array of rows.
+ *
+ * @param {string} sql
+ * @param {any[]}  params
+ * @returns {Promise<any[]>}
+ */
+async function query(sql, params = []) {
   const db = getSqlite();
-  const translated = translateSqlForSqlite(sql);
-  const bound = bindSqliteParams(translated, params);
-  const text = bound.text;
-  const values = sanitizeSqliteParams(bound.params);
-
-  const prepared = db.prepare(text);
-  const returnsRows = /^\s*(SELECT|WITH|PRAGMA)\b/i.test(text) || /\bRETURNING\b/i.test(text);
+  const values = sanitizeParams(params);
+  const prepared = db.prepare(sql);
+  const returnsRows =
+    /^\s*(SELECT|WITH|PRAGMA)\b/i.test(sql) || /\bRETURNING\b/i.test(sql);
 
   if (returnsRows) {
     return prepared.all(...values);
   }
 
   const info = prepared.run(...values);
+  return /** @type {any} */ ({
+    affectedRows: info.changes,
+    rowCount: info.changes,
+    lastInsertRowid: info.lastInsertRowid,
+  });
+}
+
+/**
+ * Execute a non-returning SQLite statement (INSERT/UPDATE/DELETE) and return change metadata.
+ *
+ * @param {string} sql
+ * @param {any[]}  params
+ * @returns {Promise<{ affectedRows: number, rowCount: number, lastInsertRowid: number | bigint }>}
+ */
+async function run(sql, params = []) {
+  const db = getSqlite();
+  const values = sanitizeParams(params);
+  const info = db.prepare(sql).run(...values);
   return {
     affectedRows: info.changes,
     rowCount: info.changes,
@@ -297,135 +330,25 @@ async function sqliteQuery(sql, params = []) {
   };
 }
 
-// ─── Pool singleton ───────────────────────────────────────────────────────────
-let _pool = null;
-
-function getPool() {
-  if (_pool) return _pool;
-
-  if (DRIVER === "pg") {
-    const pg = _require("pg");
-    _pool = new pg.Pool({
-      host:                    DB_HOST,
-      port:                    DB_PORT,
-      user:                    DB_USER,
-      password:                DB_PASS,
-      database:                DB_NAME,
-      min:                     POOL_MIN,
-      max:                     POOL_MAX,
-      idleTimeoutMillis:       30_000,
-      connectionTimeoutMillis: 5_000,
-    });
-    _pool.on("error", (err) => {
-      console.error("[DB] Unexpected pool error:", err.message);
-    });
-  } else {
-    const mysql = _require("mysql2/promise");
-    _pool = mysql.createPool({
-      host:               DB_HOST,
-      port:               DB_PORT,
-      user:               DB_USER,
-      password:           DB_PASS,
-      database:           DB_NAME,
-      waitForConnections: true,
-      connectionLimit:    POOL_MAX,
-      queueLimit:         0,
-      timezone:           "Z",
-    });
-  }
-
-  return _pool;
-}
-
-// ─── Core query helper ────────────────────────────────────────────────────────
 /**
- * Execute a parameterised SQL query.
- * For MySQL:      uses ? placeholders
- * For PostgreSQL: automatically converts ? → $1, $2, …
- *
- * @param {string}  sql     – SQL string with ? placeholders
- * @param {any[]}   params  – Bound parameter values
- * @returns {Promise<any[]>} – Array of result rows
- */
-async function query(sql, params = []) {
-  if (DRIVER === "sqlite") {
-    return sqliteQuery(sql, params);
-  }
-
-  const pool = getPool();
-
-  if (DRIVER === "pg") {
-    let idx = 0;
-    const pgSql = sql.replace(/\?/g, () => `$${++idx}`);
-    const result = await pool.query(pgSql, params);
-    return result.rows;
-  } else {
-    const [rows] = await pool.execute(sql, params);
-    return rows;
-  }
-}
-
-/**
- * Execute a query inside a transaction.
- * @param {(q: typeof query) => Promise<T>} fn  – Callback receiving a bound query fn
+ * Execute queries inside a SQLite transaction.
+ * @param {(q: typeof query) => Promise<T>} fn
  * @returns {Promise<T>}
  */
 async function transaction(fn) {
-  if (DRIVER === "sqlite") {
-    const db = getSqlite();
-    db.exec("BEGIN");
-    try {
-      const result = await fn(sqliteQuery);
-      db.exec("COMMIT");
-      return result;
-    } catch (err) {
-      db.exec("ROLLBACK");
-      throw err;
-    }
-  }
-
-  const pool = getPool();
-
-  if (DRIVER === "pg") {
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const txQuery = async (sql, params = []) => {
-        let idx = 0;
-        const pgSql = sql.replace(/\?/g, () => `$${++idx}`);
-        const result = await client.query(pgSql, params);
-        return result.rows;
-      };
-      const result = await fn(txQuery);
-      await client.query("COMMIT");
-      return result;
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
-  } else {
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      const txQuery = async (sql, params = []) => {
-        const [rows] = await conn.execute(sql, params);
-        return rows;
-      };
-      const result = await fn(txQuery);
-      await conn.commit();
-      return result;
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+  const db = getSqlite();
+  db.exec("BEGIN");
+  try {
+    const result = await fn(query);
+    db.exec("COMMIT");
+    return result;
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
   }
 }
 
-// ─── RBAC helpers ─────────────────────────────────────────────────────────────
+// ─── RBAC roles ───────────────────────────────────────────────────────────────
 const ROLES = {
   admin:      "admin",
   technician: "technician",
@@ -436,10 +359,9 @@ const ROLES = {
 
 // ─── Users API ────────────────────────────────────────────────────────────────
 const users = {
-  /** Find a user by username + password (plain-text; replace with bcrypt in production) */
   async findByCredentials(username, password) {
     const rows = await query(
-      `SELECT u.id, u.username, u.name, u.phone, r.name AS role
+      `SELECT u.id, u.username, u.name, u.phone, u.is_active, r.name AS role
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.username = ? AND u.password_hash = ?
@@ -449,20 +371,18 @@ const users = {
     return rows[0] || null;
   },
 
-  /** Get all users (no password) */
   async findAll() {
     return query(
-      `SELECT u.id, u.username, u.name, u.phone, r.name AS role
+      `SELECT u.id, u.username, u.name, u.phone, u.is_active, r.name AS role, u.created_at
        FROM users u
        JOIN roles r ON r.id = u.role_id
        ORDER BY u.name`
     );
   },
 
-  /** Get only technicians and vendors (for ticket assignment) */
   async findTechnicians() {
     return query(
-      `SELECT u.id, u.username, u.name, u.phone, r.name AS role
+      `SELECT u.id, u.username, u.name, u.phone, u.is_active, r.name AS role
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE r.name IN ('technician', 'vendor')
@@ -470,10 +390,9 @@ const users = {
     );
   },
 
-  /** Get user by ID */
   async findById(id) {
     const rows = await query(
-      `SELECT u.id, u.username, u.name, u.phone, r.name AS role
+      `SELECT u.id, u.username, u.name, u.phone, u.is_active, r.name AS role, u.created_at
        FROM users u
        JOIN roles r ON r.id = u.role_id
        WHERE u.id = ?
@@ -483,39 +402,29 @@ const users = {
     return rows[0] || null;
   },
 
-  /**
-   * Create a new user.
-   * @param {{ username, password, role, name, phone? }} data
-   */
   async create({ username, password, role, name, phone = null }) {
     const roleRows = await query("SELECT id FROM roles WHERE name = ? LIMIT 1", [role]);
     if (!roleRows.length) throw new Error(`Unknown role: ${role}`);
     const roleId = roleRows[0].id;
 
-    const id = Date.now().toString();
-    await query(
-      `INSERT INTO users (id, username, password_hash, role_id, name, phone)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [id, username, password, roleId, name, phone || null]
+    const rows = await query(
+      `INSERT INTO users (username, password_hash, role_id, name, phone)
+       VALUES (?, ?, ?, ?, ?)
+       RETURNING id, username, name, phone, is_active, created_at`,
+      [username, password, roleId, name, phone || null]
     );
-    return { id, username, name, role, phone };
+    return { ...rows[0], role };
   },
 
-  /**
-   * Update a user.
-   * @param {string} id
-   * @param {{ username?, password?, role?, name?, phone? }} data
-   */
   async update(id, data) {
     const sets   = [];
     const params = [];
 
-    if (data.username !== undefined) { sets.push("username = ?");      params.push(data.username); }
-    if (data.password !== undefined && data.password) {
-      sets.push("password_hash = ?"); params.push(data.password);
-    }
-    if (data.name  !== undefined) { sets.push("name = ?");  params.push(data.name); }
-    if (data.phone !== undefined) { sets.push("phone = ?"); params.push(data.phone || null); }
+    if (data.username !== undefined) { sets.push("username = ?");  params.push(data.username); }
+    if (data.password)               { sets.push("password_hash = ?"); params.push(data.password); }
+    if (data.name  !== undefined)    { sets.push("name = ?");      params.push(data.name); }
+    if (data.phone !== undefined)    { sets.push("phone = ?");     params.push(data.phone || null); }
+    if (data.is_active !== undefined){ sets.push("is_active = ?"); params.push(data.is_active ? 1 : 0); }
 
     if (data.role !== undefined) {
       const roleRows = await query("SELECT id FROM roles WHERE name = ? LIMIT 1", [data.role]);
@@ -526,37 +435,32 @@ const users = {
 
     if (!sets.length) return users.findById(id);
 
+    sets.push("updated_at = CURRENT_TIMESTAMP");
     params.push(id);
     await query(`UPDATE users SET ${sets.join(", ")} WHERE id = ?`, params);
     return users.findById(id);
   },
 
-  /** Delete user by ID */
   async delete(id) {
-    const result = await query("DELETE FROM users WHERE id = ?", [id]);
-    return (result?.affectedRows ?? result?.rowCount ?? 0) > 0;
+    const result = await run("DELETE FROM users WHERE id = ?", [id]);
+    return result.affectedRows > 0;
   },
 };
 
 // ─── Tickets API ──────────────────────────────────────────────────────────────
 const tickets = {
-  /**
-   * Get tickets with optional role-based filtering.
-   * Technicians / vendors only see open (unassigned) or their own tickets.
-   */
   async findAll({ userId, role } = {}) {
     const isRestricted = role === "technician" || role === "vendor";
 
     const base = `
       SELECT
         t.*,
-        ${SQL_GROUP_CONCAT} AS assigned_technician_ids
+        group_concat(tt.user_id, ',') AS assigned_technician_ids
       FROM tickets t
       LEFT JOIN ticket_technicians tt ON tt.ticket_id = t.id
     `;
 
     if (isRestricted && userId) {
-      // Use EXISTS subqueries — works identically in MySQL and PostgreSQL
       const rows = await query(
         `${base}
          WHERE (
@@ -570,7 +474,7 @@ const tickets = {
          )
          GROUP BY t.id
          ORDER BY t.created_at DESC`,
-        [String(userId)]
+        [userId]
       );
       return rows.map(normaliseTicket);
     }
@@ -579,10 +483,9 @@ const tickets = {
     return rows.map(normaliseTicket);
   },
 
-  /** Get single ticket by ID */
   async findById(id) {
     const rows = await query(
-      `SELECT t.*, ${SQL_GROUP_CONCAT} AS assigned_technician_ids
+      `SELECT t.*, group_concat(tt.user_id, ',') AS assigned_technician_ids
        FROM tickets t
        LEFT JOIN ticket_technicians tt ON tt.ticket_id = t.id
        WHERE t.id = ?
@@ -593,23 +496,18 @@ const tickets = {
     return rows.length ? normaliseTicket(rows[0]) : null;
   },
 
-  /**
-   * Create a ticket and its technician assignments in a single transaction.
-   * @param {object} data – ticket fields (camelCase from request body)
-   */
   async create(data) {
-    const id = Date.now().toString();
     return transaction(async (q) => {
-      await q(
+      const rows = await q(
         `INSERT INTO tickets (
-           id, created_at, type, status,
+           type, status,
            customer_name, address, location_url, phone,
-           issue, package, notes,
+           issue, package_name, notes,
            attachment_url, attachment_name,
-           billing_entered
-         ) VALUES (?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           billing_entered, created_by
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id`,
         [
-          id,
           data.type   || "maintenance",
           data.status || "open",
           data.customerName || "",
@@ -617,36 +515,28 @@ const tickets = {
           data.locationUrl  || null,
           data.phone        || "",
           data.issue        || null,
-          data.package      || null,
+          data.package      || data.packageName || null,
           data.notes        || null,
           data.attachmentUrl  || null,
           data.attachmentName || null,
           data.billingEntered ? 1 : 0,
+          data.createdBy    || "system",
         ]
       );
 
-      // Populate junction table (skip duplicates)
+      const ticketId = rows[0].id;
       const assignedIds = buildAssignedIds(data);
       for (const uid of assignedIds) {
         await q(
-          SQL_INSERT_OR_IGNORE(
-            "ticket_technicians",
-            "ticket_id, user_id",
-            "?, ?"
-          ),
-          [id, uid]
+          `INSERT OR IGNORE INTO ticket_technicians (ticket_id, user_id) VALUES (?, ?)`,
+          [ticketId, uid]
         );
       }
 
-      return tickets.findById(id);
+      return tickets.findById(ticketId);
     });
   },
 
-  /**
-   * Update ticket fields and re-sync technician assignments.
-   * @param {string} id
-   * @param {object} data – partial update (camelCase)
-   */
   async update(id, data) {
     return transaction(async (q) => {
       const sets   = [];
@@ -660,7 +550,8 @@ const tickets = {
         locationUrl:          "location_url",
         phone:                "phone",
         issue:                "issue",
-        package:              "package",
+        package:              "package_name",
+        packageName:          "package_name",
         notes:                "notes",
         attachmentUrl:        "attachment_url",
         attachmentName:       "attachment_name",
@@ -678,34 +569,29 @@ const tickets = {
           if (jsKey === "billingEntered") {
             params.push(data[jsKey] ? 1 : 0);
           } else if (jsKey === "completedAt") {
-            params.push(data[jsKey] ? new Date(data[jsKey]) : null);
+            params.push(data[jsKey] ? new Date(data[jsKey]).toISOString() : null);
           } else {
             params.push(data[jsKey] ?? null);
           }
         }
       }
 
-      // Auto-set completedAt when status → completed
       if (data.status === "completed" && data.completedAt === undefined) {
-        sets.push("completed_at = NOW()");
+        sets.push("completed_at = CURRENT_TIMESTAMP");
       }
 
       if (sets.length) {
+        sets.push("updated_at = CURRENT_TIMESTAMP");
         params.push(id);
         await q(`UPDATE tickets SET ${sets.join(", ")} WHERE id = ?`, params);
       }
 
-      // Re-sync junction table if assignedTechnicianIds was provided
       if (data.assignedTechnicianIds !== undefined || data.technicianId !== undefined) {
         await q("DELETE FROM ticket_technicians WHERE ticket_id = ?", [id]);
         const assignedIds = buildAssignedIds(data);
         for (const uid of assignedIds) {
           await q(
-            SQL_INSERT_OR_IGNORE(
-              "ticket_technicians",
-              "ticket_id, user_id",
-              "?, ?"
-            ),
+            `INSERT OR IGNORE INTO ticket_technicians (ticket_id, user_id) VALUES (?, ?)`,
             [id, uid]
           );
         }
@@ -715,67 +601,76 @@ const tickets = {
     });
   },
 
-  /** Delete a ticket (cascade removes ticket_technicians) */
   async delete(id) {
-    const result = await query("DELETE FROM tickets WHERE id = ?", [id]);
-    return (result?.affectedRows ?? result?.rowCount ?? 0) > 0;
+    const result = await run("DELETE FROM tickets WHERE id = ?", [id]);
+    return result.affectedRows > 0;
   },
 };
 
-// ─── Settings API ─────────────────────────────────────────────────────────────
+// ─── Settings API (Key-Value) ─────────────────────────────────────────────────
 const settings = {
+  async getMap() {
+    const rows = await query("SELECT key, value FROM settings ORDER BY key");
+    const map = {};
+    for (const r of rows) map[r.key] = r.value;
+    return map;
+  },
+
+  async getByKey(key) {
+    const rows = await query("SELECT value FROM settings WHERE key = ? LIMIT 1", [key]);
+    return rows[0]?.value ?? "";
+  },
+
   async get() {
-    const rows = await query("SELECT * FROM settings WHERE id = 1 LIMIT 1");
-    if (!rows.length) return getDefaultSettings();
-    return fromSqlSettings(rows[0]);
+    const defaults = getDefaultSettings();
+    const map = await settings.getMap();
+    return {
+      whatsappGroup:        map.whatsapp_group        ?? defaults.whatsappGroup,
+      templateInstallation: map.template_installation ?? defaults.templateInstallation,
+      templateMaintenance:  map.template_maintenance  ?? defaults.templateMaintenance,
+      templateDismantle:    map.template_dismantle    ?? defaults.templateDismantle,
+      templateClosed:       map.template_closed       ?? defaults.templateClosed,
+      mediaRetentionDays:   Number(map.media_retention_days ?? defaults.mediaRetentionDays) || 60,
+    };
+  },
+
+  async set(key, value, description = null) {
+    await query(
+      `INSERT INTO settings (key, value, description, updated_at)
+       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT (key) DO UPDATE SET
+         value       = excluded.value,
+         description = COALESCE(excluded.description, settings.description),
+         updated_at  = CURRENT_TIMESTAMP`,
+      [key, String(value ?? ""), description]
+    );
   },
 
   async save(data) {
     const current = await settings.get();
     const merged  = { ...current, ...data };
 
-    const values = [
-      merged.whatsappGroup        || null,
-      merged.templateInstallation || "",
-      merged.templateMaintenance  || "",
-      merged.templateDismantle    || "",
-      merged.templateClosed       || "",
-      merged.mediaRetentionDays   || 60,
+    const entries = [
+      ["whatsapp_group",        merged.whatsappGroup        ?? ""],
+      ["template_installation", merged.templateInstallation ?? ""],
+      ["template_maintenance",  merged.templateMaintenance  ?? ""],
+      ["template_dismantle",    merged.templateDismantle    ?? ""],
+      ["template_closed",       merged.templateClosed       ?? ""],
+      ["media_retention_days",  String(merged.mediaRetentionDays || 60)],
     ];
 
-    if (DRIVER === "pg") {
-      await query(
-        `INSERT INTO settings (
-           id, whatsapp_group,
-           template_installation, template_maintenance, template_dismantle, template_closed,
-           media_retention_days
-         ) VALUES (1, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET
-           whatsapp_group        = EXCLUDED.whatsapp_group,
-           template_installation = EXCLUDED.template_installation,
-           template_maintenance  = EXCLUDED.template_maintenance,
-           template_dismantle    = EXCLUDED.template_dismantle,
-           template_closed       = EXCLUDED.template_closed,
-           media_retention_days  = EXCLUDED.media_retention_days`,
-        values
-      );
-    } else {
-      await query(
-        `INSERT INTO settings (
-           id, whatsapp_group,
-           template_installation, template_maintenance, template_dismantle, template_closed,
-           media_retention_days
-         ) VALUES (1, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           whatsapp_group        = VALUES(whatsapp_group),
-           template_installation = VALUES(template_installation),
-           template_maintenance  = VALUES(template_maintenance),
-           template_dismantle    = VALUES(template_dismantle),
-           template_closed       = VALUES(template_closed),
-           media_retention_days  = VALUES(media_retention_days)`,
-        values
-      );
-    }
+    await transaction(async (q) => {
+      for (const [k, v] of entries) {
+        await q(
+          `INSERT INTO settings (key, value, updated_at)
+           VALUES (?, ?, CURRENT_TIMESTAMP)
+           ON CONFLICT (key) DO UPDATE SET
+             value      = excluded.value,
+             updated_at = CURRENT_TIMESTAMP`,
+          [k, v]
+        );
+      }
+    });
 
     return settings.get();
   },
@@ -783,45 +678,32 @@ const settings = {
 
 // ─── Logs API ─────────────────────────────────────────────────────────────────
 const logs = {
-  /** Return the last N log entries (default 500) */
   async findAll(limit = 500) {
-    // PostgreSQL: "user" is a reserved keyword — must be double-quoted as an alias
-    // MySQL: backticks not needed for simple identifiers, plain alias works fine
-    const actorAlias = DRIVER === "pg" ? 'actor AS "user"' : "actor AS user";
     return query(
-      `SELECT id, timestamp, action, ${actorAlias}, details FROM logs ORDER BY timestamp DESC LIMIT ?`,
+      `SELECT id, timestamp, action, actor, details
+       FROM logs
+       ORDER BY timestamp DESC, id DESC
+       LIMIT ?`,
       [limit]
     );
   },
 
-  /**
-   * Append a log entry and trim the table to 500 rows.
-   * @param {string} action
-   * @param {string} actor   – user name or "System"
-   * @param {string} details
-   */
   async add(action, actor, details) {
-    const id = Date.now().toString();
     await query(
-      "INSERT INTO logs (id, action, actor, details) VALUES (?, ?, ?, ?)",
-      [id, action, actor || "System", details || ""]
+      "INSERT INTO logs (action, actor, details) VALUES (?, ?, ?)",
+      [action, actor || "System", details || ""]
     );
 
-    // Trim: keep only the 500 newest rows
-    // Works in both MySQL and PostgreSQL
+    // Keep only the 500 newest rows
     await query(
       `DELETE FROM logs WHERE id NOT IN (
-         SELECT id FROM (
-           SELECT id FROM logs ORDER BY timestamp DESC LIMIT 500
-         ) AS sub
+         SELECT id FROM logs ORDER BY timestamp DESC, id DESC LIMIT 500
        )`
     );
   },
 };
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
-
-/** Convert a SQL ticket row back to the camelCase shape expected by the frontend */
 function normaliseTicket(row) {
   const ids = row.assigned_technician_ids
     ? String(row.assigned_technician_ids).split(",").filter(Boolean)
@@ -829,12 +711,11 @@ function normaliseTicket(row) {
 
   return {
     id:                    String(row.id),
-    createdAt:             row.created_at instanceof Date
-                             ? row.created_at.toISOString()
-                             : String(row.created_at || ""),
-    completedAt:           row.completed_at instanceof Date
-                             ? row.completed_at.toISOString()
-                             : (row.completed_at ? String(row.completed_at) : undefined),
+    externalId:            row.external_id ?? row.id,
+    displayId:             row.external_id ?? row.id,
+    createdAt:             String(row.created_at || ""),
+    updatedAt:             row.updated_at ? String(row.updated_at) : undefined,
+    completedAt:           row.completed_at ? String(row.completed_at) : undefined,
     type:                  row.type,
     status:                row.status,
     customerName:          row.customer_name,
@@ -842,7 +723,7 @@ function normaliseTicket(row) {
     locationUrl:           row.location_url    || undefined,
     phone:                 row.phone           || "",
     issue:                 row.issue           || undefined,
-    package:               row.package         || undefined,
+    package:               row.package_name    || undefined,
     notes:                 row.notes           || undefined,
     attachmentUrl:         row.attachment_url  || undefined,
     attachmentName:        row.attachment_name || undefined,
@@ -851,11 +732,11 @@ function normaliseTicket(row) {
     reportAttachmentUrl:   row.report_attachment_url  || undefined,
     reportAttachmentName:  row.report_attachment_name || undefined,
     billingEntered:        Boolean(row.billing_entered),
+    createdBy:             row.created_by || undefined,
     assignedTechnicianIds: ids,
   };
 }
 
-/** Build a de-duplicated Set of user IDs from both technicianId and assignedTechnicianIds */
 function buildAssignedIds(data) {
   const set = new Set();
   if (data.technicianId) set.add(String(data.technicianId));
@@ -863,18 +744,6 @@ function buildAssignedIds(data) {
     for (const id of data.assignedTechnicianIds) set.add(String(id));
   }
   return set;
-}
-
-/** Convert SQL settings row → camelCase object */
-function fromSqlSettings(row) {
-  return {
-    whatsappGroup:        row.whatsapp_group        || "",
-    templateInstallation: row.template_installation || "",
-    templateMaintenance:  row.template_maintenance  || "",
-    templateDismantle:    row.template_dismantle     || "",
-    templateClosed:       row.template_closed        || "",
-    mediaRetentionDays:   row.media_retention_days  || 60,
-  };
 }
 
 function getDefaultSettings() {
@@ -900,34 +769,27 @@ async function ping() {
 
 // ─── Graceful shutdown ────────────────────────────────────────────────────────
 async function close() {
-  if (DRIVER === "sqlite") {
-    if (_sqlite) {
-      try { _sqlite.close(); } catch { /* already closed */ }
-      _sqlite = null;
-    }
-    return;
+  if (_sqlite) {
+    try { _sqlite.close(); } catch { /* already closed */ }
+    _sqlite = null;
   }
-  if (!_pool) return;
-  await _pool.end();
-  _pool = null;
 }
 
 // ─── Public API ───────────────────────────────────────────────────────────────
 const db = {
-  // Core
   query,
+  run,
   transaction,
   ping,
   close,
 
-  // Domain helpers
   users,
   tickets,
   settings,
   logs,
 
-  // Metadata
   driver: DRIVER,
+  dbFile: SQLITE_FILE,
   ROLES,
 };
 

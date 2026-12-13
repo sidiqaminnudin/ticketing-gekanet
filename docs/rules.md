@@ -108,7 +108,7 @@ try {
 | Database columns | snake_case | `customer_name`, `created_at` |
 | API route parameters | camelCase in JS, snake_case in SQL | `req.params.id` → `ticket_id` |
 | CSS classes | Tailwind utilities only — no custom class names except `index.css` globals |
-| Environment variables | UPPER_SNAKE_CASE with prefix | `DB_HOST`, `JWT_SECRET` |
+| Environment variables | UPPER_SNAKE_CASE with prefix | `DB_FILE`, `JWT_SECRET` |
 
 ---
 
@@ -119,9 +119,8 @@ try {
 ```
 /
 ├── server.ts                    # Express entry point
-├── database.js                  # pg Pool singleton (CommonJS-compatible)
-├── schema.sql                   # PostgreSQL DDL
-├── migrate-data.js              # One-time JSON → PostgreSQL migration
+├── database.js                  # SQLite singleton (node:sqlite)
+├── schema.sql                   # SQLite DDL reference
 ├── .env                         # Local secrets (never commit)
 ├── .env.example                 # Template for env vars (safe to commit)
 │
@@ -232,22 +231,21 @@ db.query("INSERT INTO users VALUES ($1)", [req.body]);
 
 ## 5. Database Rules
 
-- **Never** write raw string concatenation in SQL queries. Always use parameterised queries (`$1`, `$2`).
+- **Never** write raw string concatenation in SQL queries. Always use parameterised queries (`?`).
 - **Never** `SELECT *` in production code — always name the columns you need.
-- All new tables must include `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`.
-- All mutable tables must include `updated_at` and use the `set_updated_at()` trigger.
-- Foreign keys must always specify `ON DELETE` behaviour explicitly.
-- New migrations must be additive (never drop/rename columns without a migration plan).
+- All new tables must include `created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP`.
+- All mutable tables must include `updated_at` and an `AFTER UPDATE` trigger.
+- Foreign keys must always specify `ON DELETE` behaviour explicitly (`PRAGMA foreign_keys = ON`).
 
 ```typescript
 // ✅ Correct
-const result = await pool.query(
-  `SELECT id, username, name, role_id FROM users WHERE username = $1`,
+const rows = await db.query(
+  `SELECT id, username, name, role_id FROM users WHERE username = ?`,
   [username]
 );
 
 // ❌ Never
-const result = await pool.query(`SELECT * FROM users WHERE username = '${username}'`);
+const rows = await db.query(`SELECT * FROM users WHERE username = '${username}'`);
 ```
 
 ---
@@ -351,8 +349,7 @@ Before deploying to production, verify all of the following are set:
 
 - [ ] `NODE_ENV=production`
 - [ ] `JWT_SECRET` — 64+ random characters (use `openssl rand -hex 32`)
-- [ ] `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` — production database
-- [ ] `DB_POOL_MAX` — tuned for server capacity (typically 10–20)
+- [ ] `DB_FILE` — persistent SQLite database path (e.g. `/var/data/ticketing.db`)
 - [ ] CORS origins are restricted in `server.ts`
 - [ ] `.env` is listed in `.gitignore` ✅ (already done)
 
@@ -394,7 +391,7 @@ When an AI agent (Cline, Copilot, Cursor, etc.) generates code for this project,
 2. **Read the relevant existing source files** before creating or modifying anything.
 3. **Match existing code style exactly** — indentation, quote style, import order, comment style.
 4. **Use the existing `api` Axios instance** (`src/lib/api.ts`) — never create a new one.
-5. **Use the existing `pool`** from `database.js` — never open a separate DB connection.
+5. **Use the existing `db` module** from `database.js` — never open a separate SQLite connection.
 6. **Follow the response envelope** `{ status, data | message }` — no exceptions.
 7. **Never modify `schema.sql`** without also creating a migration plan documented in `docs/`.
 8. **Never delete existing tests** or weaken TypeScript strictness to make code compile.

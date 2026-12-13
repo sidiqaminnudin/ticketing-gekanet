@@ -12,7 +12,7 @@ import db from "../../../database.js";
 
 const router = Router();
 
-const ok   = (res: Response, data: unknown, meta?: object) =>
+const ok = (res: Response, data: unknown, meta?: object) =>
   res.json({ status: "success", data, ...meta });
 const fail = (res: Response, status: number, message: string) =>
   res.status(status).json({ status: "error", message });
@@ -30,28 +30,23 @@ router.get(
 
       const params: unknown[] = [];
       const filters: string[] = [];
-      let p = 1;
 
       if (req.query.actor) {
-        // Match either the login username or the full display name
-        filters.push(`(l.actor ILIKE $${p} OR u.name ILIKE $${p})`);
-        params.push(`%${req.query.actor}%`);
-        p++;
+        const pattern = `%${req.query.actor}%`;
+        filters.push(`(l.actor LIKE ? OR u.name LIKE ?)`);
+        params.push(pattern, pattern);
       }
       if (req.query.action) {
-        filters.push(`l.action = $${p}`);
+        filters.push(`l.action = ?`);
         params.push(req.query.action);
-        p++;
       }
       if (req.query.from) {
-        filters.push(`l.timestamp >= $${p}`);
+        filters.push(`l.timestamp >= ?`);
         params.push(req.query.from);
-        p++;
       }
       if (req.query.to) {
-        filters.push(`l.timestamp <= $${p}`);
+        filters.push(`l.timestamp <= ?`);
         params.push(req.query.to);
-        p++;
       }
 
       const where = filters.length ? `WHERE ${filters.join(" AND ")}` : "";
@@ -62,8 +57,8 @@ router.get(
           `SELECT l.id, l.timestamp, l.action, l.actor AS username,
                   COALESCE(u.name, l.actor) AS actor, l.details
            ${from} ${where}
-           ORDER BY l.timestamp DESC
-           LIMIT $${p} OFFSET $${p + 1}`,
+           ORDER BY l.timestamp DESC, l.id DESC
+           LIMIT ? OFFSET ?`,
           [...params, limit, offset]
         ),
         db.query(
@@ -72,7 +67,7 @@ router.get(
         ),
       ]);
 
-      const total = parseInt(countRows[0]?.total ?? "0", 10);
+      const total = Number(countRows[0]?.total ?? 0);
       ok(res, rows, { pagination: { page, limit, total, pages: Math.ceil(total / limit) } });
     } catch (err) {
       console.error("[API] GET /logs error:", err);
@@ -86,13 +81,13 @@ router.get(
   "/export",
   requireAuth,
   requireRole(["admin", "superuser"]),
-  async (req: AuthRequest, res: Response): Promise<void> => {
+  async (_req: AuthRequest, res: Response): Promise<void> => {
     try {
       const rows = await db.query(
         `SELECT l.id, l.timestamp, l.action,
                 COALESCE(u.name, l.actor) AS actor, l.details
          FROM logs l LEFT JOIN users u ON u.username = l.actor
-         ORDER BY l.timestamp DESC LIMIT 10000`
+         ORDER BY l.timestamp DESC, l.id DESC LIMIT 10000`
       );
 
       const header = "id,timestamp,action,actor,details\n";

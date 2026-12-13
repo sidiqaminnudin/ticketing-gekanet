@@ -1,23 +1,24 @@
 # WA Ticketing - Gekanet
 
-Sistem ticketing WhatsApp berbasis web menggunakan **whatsapp-web.js**, **Express.js**, dan **React**.
+Sistem ticketing ISP berbasis web menggunakan **Express.js**, **React**, **SQLite (`node:sqlite`)**, dan **whatsapp-web.js**.
 
-## ✨ Fitur
+## Fitur
 
-- 📋 Manajemen tiket otomatis dari pesan WhatsApp masuk
-- 💬 Balas pesan langsung dari dashboard web
-- 📊 Monitoring status koneksi WhatsApp real-time
-- 📱 Login via QR Code langsung dari UI
-- 🔄 Auto-reconnect jika koneksi terputus
+- Manajemen tiket pemasangan, maintenance, dan dismantle dengan RBAC (Admin, Teknisi, Vendor, Supervisor, Superuser)
+- Notifikasi WhatsApp otomatis ke grup saat tiket dibuat atau diselesaikan
+- Monitoring status koneksi WhatsApp real-time & login via QR Code langsung dari UI
+- Lampiran foto bukti tiket & laporan penyelesaian teknisi
+- Audit log aktivitas sistem
 
-## 🛠️ Stack Teknologi
+## Stack Teknologi
 
-- **Frontend**: React + TypeScript + Tailwind CSS (Vite)
-- **Backend**: Express.js + TypeScript (Node.js)
-- **WhatsApp**: whatsapp-web.js (LocalAuth - tanpa scan ulang)
-- **Database**: SQLite (better-sqlite3)
+- **Frontend**: React 19 + TypeScript + Tailwind CSS v4 (Vite)
+- **Backend**: Express.js + TypeScript (Node.js 22+)
+- **Database**: SQLite (built-in `node:sqlite`, WAL mode, tanpa server DB eksternal)
+- **Auth**: JWT (`jsonwebtoken`)
+- **WhatsApp**: `whatsapp-web.js` (LocalAuth)
 
-## 🚀 Cara Menjalankan
+## Cara Menjalankan
 
 ### 1. Install Dependencies
 
@@ -25,89 +26,81 @@ Sistem ticketing WhatsApp berbasis web menggunakan **whatsapp-web.js**, **Expres
 npm install
 ```
 
-### 2. Jalankan Backend (Terminal 1)
+### 2. Konfigurasi Environment (Opsional)
 
-```bash
-npm run server:dev
-```
+Salin `.env.example` menjadi `.env` jika ingin mengubah port, `JWT_SECRET`, atau lokasi file SQLite (`DB_FILE`).
 
-Backend akan berjalan di `http://localhost:3001`
-
-### 3. Jalankan Frontend (Terminal 2)
+### 3. Jalankan Aplikasi (Development)
 
 ```bash
 npm run dev
 ```
 
-Frontend akan berjalan di `http://localhost:5173`
+Aplikasi (backend API + frontend Vite) berjalan di `http://localhost:3000`.
+Database SQLite akan otomatis dibuat di `./data/ticketing.db` lengkap dengan tabel, role, pengaturan default, dan akun awal.
 
-### 4. Login WhatsApp
+### Akun Default (Seed Awal)
 
-1. Buka browser ke `http://localhost:5173`
-2. Klik menu **Pengaturan** di sidebar
-3. Tunggu QR Code muncul (status: *Menunggu Scan QR*)
-4. Scan QR Code menggunakan WhatsApp di HP:
-   - Buka WhatsApp → Menu (⋮) → Perangkat Tertaut → Tautkan Perangkat
-5. Setelah scan, status akan berubah menjadi **Terhubung** ✅
+| Role | Username | Password |
+|------|----------|----------|
+| Superuser | `superuser` / `superadmin` | `password` |
+| Admin | `admin` | `password` |
+| Supervisor | `pengawas` | `password` |
+| Technician | `tech1` / `tech2` | `password` |
+| Vendor | `vendor1` | `password` |
 
-## 📡 API Endpoints
+### 4. Build Production
 
-### WhatsApp
+```bash
+npm run build
+```
+
+## API Endpoints
+
+### REST API v1 (JWT)
+
+| Resource | Base Path |
+|----------|-----------|
+| Health | `GET /api/v1/health` |
+| Auth | `/api/v1/auth` (`POST /login`, `GET /me`, `POST /refresh`) |
+| Tickets | `/api/v1/tickets` (`GET`, `POST`, `GET /:id`, `PATCH /:id`, `PUT /:id`, `DELETE /:id`, `POST /:id/resolve-location`, `POST /:id/resend-notification`) |
+| Users | `/api/v1/users` (`GET`, `GET /technicians`, `GET /:id`, `POST`, `PATCH /:id`, `DELETE /:id`) |
+| Settings | `/api/v1/settings` (`GET`, `GET /:key`, `PATCH /:key`, `POST`, `DELETE /:key`) |
+| Logs | `/api/v1/logs` (`GET`, `GET /export`) |
+
+### WhatsApp & Utilities
 
 | Method | Endpoint | Deskripsi |
 |--------|----------|-----------|
 | GET | `/api/whatsapp/status` | Status koneksi WA saat ini |
-| GET | `/api/whatsapp/qr` | QR Code (jika status QR_READY) |
+| GET | `/api/whatsapp/qr` | QR Code (jika status `QR_READY`) |
+| GET | `/api/whatsapp/groups` | Daftar grup WhatsApp |
 | POST | `/api/whatsapp/logout` | Logout dari WhatsApp |
 | POST | `/api/whatsapp/restart` | Restart koneksi WA |
+| POST | `/api/upload` | Upload lampiran (maks 10 MB) |
+| GET | `/api/resolve-url` | Resolve URL Google Maps pendek |
 
-### Tiket
-
-| Method | Endpoint | Deskripsi |
-|--------|----------|-----------|
-| GET | `/api/tickets` | Daftar semua tiket |
-| GET | `/api/tickets/:id` | Detail tiket + pesan |
-| PATCH | `/api/tickets/:id` | Update status/prioritas tiket |
-| DELETE | `/api/tickets/:id` | Hapus tiket |
-| POST | `/api/tickets/:id/reply` | Kirim balasan via WhatsApp |
-
-## 📊 Status WhatsApp
-
-| Status | Warna | Keterangan |
-|--------|-------|------------|
-| INITIALIZING | 🟡 Kuning | WhatsApp client sedang memuat |
-| QR_READY | 🔵 Biru | QR siap di-scan |
-| CONNECTED | 🟢 Hijau | Terhubung dan aktif |
-| DISCONNECTED | 🔴 Merah | Terputus, perlu restart |
-
-## 🗂️ Struktur Proyek
+## Struktur Proyek
 
 ```
 ticketing-gekanet/
-├── server.ts          # Backend Express + WhatsApp service
-├── src/
-│   ├── App.tsx        # Frontend React (UI utama)
-│   ├── main.tsx       # Entry point React
-│   ├── index.css      # Tailwind CSS
-│   └── types.ts       # TypeScript types
-├── tailwind.config.js
-├── vite.config.ts     # Vite + proxy ke backend
-├── tsconfig.json      # TS config untuk frontend
-├── tsconfig.server.json # TS config untuk backend
+├── server.ts            # Backend Express + Vite middleware + WhatsApp service
+├── database.js          # Layer koneksi & schema SQLite (node:sqlite)
+├── schema.sql           # Referensi DDL skema SQLite
+├── api/v1/              # REST API v1 (JWT + RBAC)
+│   ├── index.ts
+│   ├── middleware/auth.ts
+│   └── routes/          # auth, tickets, users, settings, logs
+├── services/
+│   └── wa-notify.ts     # Helper pengiriman notifikasi WhatsApp
+├── src/                 # Frontend React (Vite)
+├── docs/                # Dokumentasi arsitektur, schema, PRD, rules
+├── .env.example         # Template environment variable
 └── package.json
 ```
 
-## ⚙️ Environment Variables
+## Catatan
 
-Buat file `.env` di root project (opsional):
-
-```env
-PORT=3001
-VITE_API_URL=http://localhost:3001
-```
-
-## 🔒 Catatan
-
-- Sesi WhatsApp disimpan di folder `.wwebjs_auth/` (LocalAuth)
-- Database SQLite disimpan di `tickets.db`
-- Membutuhkan Google Chrome/Chromium untuk puppeteer
+- Membutuhkan **Node.js 22.5+** (untuk modul bawaan `node:sqlite`).
+- Database SQLite disimpan di `data/ticketing.db` (di-ignore oleh git).
+- Sesi WhatsApp disimpan di folder `.wwebjs_auth/` (LocalAuth).

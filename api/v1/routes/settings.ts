@@ -1,24 +1,21 @@
 /**
  * api/v1/routes/settings.ts
  * =========================
- * GET   /api/v1/settings         — Fetch all settings (authenticated)
- * GET   /api/v1/settings/:key    — Fetch a single setting by key
- * PATCH /api/v1/settings/:key    — Update a setting value (admin/superuser only)
- * POST  /api/v1/settings         — Create a new setting (superuser only)
- * DELETE /api/v1/settings/:key   — Delete a setting (superuser only)
- *
- * Settings are stored in the `settings` table as key-value pairs.
- * Example keys: company_name, whatsapp_number, default_ticket_prefix, etc.
+ * GET    /api/v1/settings      — Fetch all settings (authenticated)
+ * GET    /api/v1/settings/:key — Fetch a single setting by key
+ * PATCH  /api/v1/settings/:key — Update a setting value (admin/superuser only)
+ * POST   /api/v1/settings      — Create/upsert a setting (superuser only)
+ * DELETE /api/v1/settings/:key — Delete a setting (superuser only)
  */
 
 import { Router, Response } from "express";
-import { requireAuth, requireRole, requireMinRole, AuthRequest } from "../middleware/auth.js";
+import { requireAuth, requireRole, AuthRequest } from "../middleware/auth.js";
 // @ts-ignore
 import db from "../../../database.js";
 
 const router = Router();
 
-const ok   = (res: Response, data: unknown) =>
+const ok = (res: Response, data: unknown) =>
   res.json({ status: "success", data });
 const fail = (res: Response, status: number, message: string) =>
   res.status(status).json({ status: "error", message });
@@ -29,7 +26,6 @@ router.get("/", requireAuth, async (_req: AuthRequest, res: Response): Promise<v
     const rows = await db.query(
       `SELECT key, value, description, updated_at FROM settings ORDER BY key`
     );
-    // Return as an object map for convenient frontend access: { key: value, ... }
     const map: Record<string, string> = {};
     for (const r of rows) map[r.key] = r.value;
     ok(res, { list: rows, map });
@@ -43,7 +39,7 @@ router.get("/", requireAuth, async (_req: AuthRequest, res: Response): Promise<v
 router.get("/:key", requireAuth, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const rows = await db.query(
-      `SELECT key, value, description, updated_at FROM settings WHERE key = $1`,
+      `SELECT key, value, description, updated_at FROM settings WHERE key = ?`,
       [req.params.key]
     );
     if (!rows.length) { fail(res, 404, `Setting "${req.params.key}" not found.`); return; }
@@ -69,27 +65,26 @@ router.patch(
     }
 
     try {
-      const setClauses = [`value = $1`, `updated_at = NOW()`];
-      const params: unknown[] = [value];
-      let p = 2;
+      const setClauses = [`value = ?`, `updated_at = CURRENT_TIMESTAMP`];
+      const params: unknown[] = [String(value)];
 
       if (description !== undefined) {
-        setClauses.push(`description = $${p}`);
+        setClauses.push(`description = ?`);
         params.push(description);
-        p++;
       }
 
       params.push(key);
       const result = await db.query(
-        `UPDATE settings SET ${setClauses.join(", ")} WHERE key = $${p} RETURNING *`,
+        `UPDATE settings SET ${setClauses.join(", ")} WHERE key = ? RETURNING *`,
         params
       );
 
       if (!result.length) { fail(res, 404, `Setting "${key}" not found.`); return; }
 
-      await db.query(
-        `INSERT INTO logs (timestamp, action, actor, details) VALUES (NOW(), 'SETTING_UPDATE', $1, $2)`,
-        [req.user!.username, `Updated setting "${key}" = "${value}"`]
+      await db.logs.add(
+        "SETTING_UPDATE",
+        req.user!.username,
+        `Updated setting "${key}" = "${value}"`
       );
 
       ok(res, result[0]);
@@ -115,16 +110,20 @@ router.post(
 
     try {
       const rows = await db.query(
-        `INSERT INTO settings (key, value, description)
-         VALUES ($1, $2, $3)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, description = EXCLUDED.description, updated_at = NOW()
+        `INSERT INTO settings (key, value, description, updated_at)
+         VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+         ON CONFLICT (key) DO UPDATE SET
+           value       = excluded.value,
+           description = excluded.description,
+           updated_at  = CURRENT_TIMESTAMP
          RETURNING *`,
-        [key, value, description ?? null]
+        [key, String(value), description ?? null]
       );
 
-      await db.query(
-        `INSERT INTO logs (timestamp, action, actor, details) VALUES (NOW(), 'SETTING_CREATE', $1, $2)`,
-        [req.user!.username, `Created/upserted setting "${key}"`]
+      await db.logs.add(
+        "SETTING_CREATE",
+        req.user!.username,
+        `Created/upserted setting "${key}"`
       );
 
       res.status(201).json({ status: "success", data: rows[0] });
@@ -144,14 +143,15 @@ router.delete(
     const { key } = req.params;
     try {
       const result = await db.query(
-        `DELETE FROM settings WHERE key = $1 RETURNING key`,
+        `DELETE FROM settings WHERE key = ? RETURNING key`,
         [key]
       );
       if (!result.length) { fail(res, 404, `Setting "${key}" not found.`); return; }
 
-      await db.query(
-        `INSERT INTO logs (timestamp, action, actor, details) VALUES (NOW(), 'SETTING_DELETE', $1, $2)`,
-        [req.user!.username, `Deleted setting "${key}"`]
+      await db.logs.add(
+        "SETTING_DELETE",
+        req.user!.username,
+        `Deleted setting "${key}"`
       );
 
       ok(res, { deleted: true, key });
