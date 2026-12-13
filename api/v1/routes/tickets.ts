@@ -83,18 +83,27 @@ async function resolveShortUrl(url: string): Promise<string> {
   }
 }
 
+function toUpperText(val: unknown): string | null {
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  return trimmed ? trimmed.toUpperCase() : null;
+}
+
 function mapTicket(row: any): any {
   if (!row) return row;
+  const rawCustomerName = row.customer_name ?? row.customerName ?? "";
+  const rawAddress = row.address ?? "";
+  const rawIssue = row.issue ?? undefined;
   return {
     id: String(row.id),
     externalId: row.external_id ?? row.id,
     displayId: row.external_id ?? row.id,
     type: row.type,
     status: row.status,
-    customerName: row.customer_name ?? row.customerName ?? "",
-    address: row.address ?? "",
+    customerName: typeof rawCustomerName === "string" ? rawCustomerName.toUpperCase() : "",
+    address: typeof rawAddress === "string" ? rawAddress.toUpperCase() : "",
     phone: row.phone ?? "",
-    issue: row.issue ?? undefined,
+    issue: typeof rawIssue === "string" ? rawIssue.toUpperCase() : undefined,
     package: row.package_name ?? row.package ?? undefined,
     locationUrl: row.location_url ?? row.locationUrl ?? undefined,
     notes: row.notes ?? undefined,
@@ -265,11 +274,11 @@ router.post(
     const b = req.body ?? {};
 
     const type = b.type;
-    const customer_name = b.customer_name ?? b.customerName;
-    const address = b.address;
+    const customer_name = toUpperText(b.customer_name ?? b.customerName);
+    const address = toUpperText(b.address);
     const phone = b.phone;
     const package_name = b.package_name ?? b.package;
-    const issue = b.issue;
+    const issue = toUpperText(b.issue);
     let location_url = b.location_url ?? b.locationUrl;
     const notes = b.notes ?? null;
     const technician_notes = b.technician_notes ?? b.technicianNotes;
@@ -371,9 +380,18 @@ router.patch(
       locationUrl = await resolveShortUrl(locationUrl);
     }
 
+    const rawCustomerName = b.customer_name ?? b.customerName;
+    const rawAddress = b.address;
+    const rawIssue = b.issue;
+
     const bodyNorm: Record<string, unknown> = {
       ...b,
-      customer_name: b.customer_name ?? b.customerName,
+      customer_name:
+        typeof rawCustomerName === "string" ? rawCustomerName.trim().toUpperCase() : rawCustomerName,
+      address:
+        typeof rawAddress === "string" ? rawAddress.trim().toUpperCase() : rawAddress,
+      issue:
+        typeof rawIssue === "string" ? rawIssue.trim().toUpperCase() : rawIssue,
       package_name: b.package_name ?? b.package,
       location_url: locationUrl,
       notes: b.notes,
@@ -565,6 +583,11 @@ router.put(
         let value = req.body[field];
         if (field === "location_url" && typeof value === "string" && value) {
           value = await resolveShortUrl(value);
+        } else if (
+          (field === "customer_name" || field === "address" || field === "issue") &&
+          typeof value === "string"
+        ) {
+          value = value.trim().toUpperCase();
         }
         setClauses.push(`${field} = ?`);
         params.push(value);

@@ -519,11 +519,11 @@ const tickets = {
         [
           data.type   || "maintenance",
           data.status || "open",
-          data.customerName || "",
-          data.address      || "",
+          String(data.customerName || "").trim().toUpperCase(),
+          String(data.address || "").trim().toUpperCase(),
           data.locationUrl  || null,
           data.phone        || "",
-          data.issue        || null,
+          data.issue ? String(data.issue).trim().toUpperCase() : null,
           data.package      || data.packageName || null,
           data.notes        || null,
           data.attachmentUrl  || null,
@@ -579,6 +579,11 @@ const tickets = {
             params.push(data[jsKey] ? 1 : 0);
           } else if (jsKey === "completedAt") {
             params.push(data[jsKey] ? new Date(data[jsKey]).toISOString() : null);
+          } else if (
+            (jsKey === "customerName" || jsKey === "address" || jsKey === "issue") &&
+            typeof data[jsKey] === "string"
+          ) {
+            params.push(data[jsKey].trim().toUpperCase());
           } else {
             params.push(data[jsKey] ?? null);
           }

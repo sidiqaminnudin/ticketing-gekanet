@@ -364,7 +364,7 @@ export function renderTicketTemplate(
   const detail =
     ticket.type === "installation"
       ? (ticket.package_name ?? "")
-      : (ticket.issue ?? "");
+      : (ticket.issue ?? "").toUpperCase();
 
   const locationUrl = (options.shortLocationUrl ?? ticket.location_url ?? "").trim();
   const ticketLink = `${baseUrl}/t/${displayId}`;
@@ -385,8 +385,8 @@ export function renderTicketTemplate(
   let rendered = template
     .replace(/\{type\}/g, typeLabel)
     .replace(/\{id\}/g, displayId)
-    .replace(/\{customerName\}/g, ticket.customer_name || "-")
-    .replace(/\{address\}/g, ticket.address || "-")
+    .replace(/\{customerName\}/g, (ticket.customer_name || "-").toUpperCase())
+    .replace(/\{address\}/g, (ticket.address || "-").toUpperCase())
     .replace(/\{phone\}/g, ticket.phone || "-")
     .replace(/\{detail\}/g, detail || "-")
     .replace(/\{report\}/g, ticket.report || "-");

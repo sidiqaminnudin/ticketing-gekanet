@@ -917,7 +917,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
         }
       }
 
-      await api.post('/tickets', newTicket);
+      await api.post('/tickets', {
+        ...newTicket,
+        customerName: newTicket.customerName.trim().toUpperCase(),
+        address: newTicket.address.trim().toUpperCase(),
+        issue: newTicket.issue.trim().toUpperCase(),
+      });
       setIsModalOpen(false);
       onRefresh();
       setNewTicket({
@@ -958,12 +963,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     setIsUpdatingTicket(true);
     try {
       await api.patch(`/tickets/${selectedTicket.id}`, ticketModalMode === 'edit' ? {
-        customerName: report.customerName,
+        customerName: report.customerName.trim().toUpperCase(),
         phone: report.phone,
-        address: report.address,
+        address: report.address.trim().toUpperCase(),
         locationUrl: report.locationUrl,
         package: report.package,
-        issue: report.issue,
+        issue: report.issue.trim().toUpperCase(),
         notes: report.notes,
         type: report.type,
         billingEntered: report.billingEntered,
@@ -1018,6 +1023,9 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     try {
       const patchRes = await api.patch(`/tickets/${selectedTicket.id}`, {
         ...editTicket,
+        customerName: editTicket.customerName.trim().toUpperCase(),
+        address: editTicket.address.trim().toUpperCase(),
+        issue: editTicket.issue.trim().toUpperCase(),
         completedAt: editTicket.status === 'completed'
           ? (selectedTicket.completedAt || new Date().toISOString())
           : undefined
@@ -1622,7 +1630,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
-                    <Input required value={newTicket.customerName} onChange={e => setNewTicket({ ...newTicket, customerName: e.target.value })} />
+                    <Input required className="uppercase" value={newTicket.customerName} onChange={e => setNewTicket({ ...newTicket, customerName: e.target.value })} />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Telepon (WhatsApp)</label>
@@ -1631,7 +1639,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Alamat</label>
                     <textarea
-                      className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]"
+                      className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px] uppercase"
                       required
                       value={newTicket.address}
                       onChange={e => setNewTicket({ ...newTicket, address: e.target.value })}
@@ -1720,6 +1728,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Alasan Pelepasan</label>
                       <Textarea
+                        className="uppercase"
                         value={newTicket.issue}
                         onChange={e => setNewTicket({ ...newTicket, issue: e.target.value })}
                         placeholder="Contoh: Pelanggan berhenti berlangganan"
@@ -1729,6 +1738,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Kendala</label>
                       <Textarea
+                        className="uppercase"
                         value={newTicket.issue}
                         onChange={e => setNewTicket({ ...newTicket, issue: e.target.value })}
                       />
@@ -1922,7 +1932,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
-                      <Input required value={editTicket.customerName} onChange={e => setEditTicket({ ...editTicket, customerName: e.target.value })} />
+                      <Input required className="uppercase" value={editTicket.customerName} onChange={e => setEditTicket({ ...editTicket, customerName: e.target.value })} />
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Telepon</label>
@@ -1931,7 +1941,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Alamat</label>
-                    <Textarea value={editTicket.address} onChange={e => setEditTicket({ ...editTicket, address: e.target.value })} />
+                    <Textarea className="uppercase" value={editTicket.address} onChange={e => setEditTicket({ ...editTicket, address: e.target.value })} />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Link Lokasi</label>
@@ -1945,12 +1955,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   ) : editTicket.type === 'dismantle' ? (
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Alasan Pelepasan</label>
-                      <Textarea value={editTicket.issue} onChange={e => setEditTicket({ ...editTicket, issue: e.target.value, package: '' })} placeholder="Contoh: Pelanggan berhenti berlangganan" />
+                      <Textarea className="uppercase" value={editTicket.issue} onChange={e => setEditTicket({ ...editTicket, issue: e.target.value, package: '' })} placeholder="Contoh: Pelanggan berhenti berlangganan" />
                     </div>
                   ) : (
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Kendala</label>
-                      <Textarea value={editTicket.issue} onChange={e => setEditTicket({ ...editTicket, issue: e.target.value, package: '' })} />
+                      <Textarea className="uppercase" value={editTicket.issue} onChange={e => setEditTicket({ ...editTicket, issue: e.target.value, package: '' })} />
                     </div>
                   )}
                   <div>
@@ -2111,7 +2121,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
-                        <Input required value={report.customerName} onChange={e => setReport({ ...report, customerName: e.target.value })} />
+                        <Input required className="uppercase" value={report.customerName} onChange={e => setReport({ ...report, customerName: e.target.value })} />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Telepon</label>
@@ -2120,7 +2130,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Alamat</label>
-                      <Input required value={report.address} onChange={e => setReport({ ...report, address: e.target.value })} />
+                      <Input required className="uppercase" value={report.address} onChange={e => setReport({ ...report, address: e.target.value })} />
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center justify-between">
@@ -2189,12 +2199,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     ) : report.type === 'dismantle' ? (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Alasan Pelepasan</label>
-                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value, package: '' })} placeholder="Contoh: Pelanggan berhenti berlangganan" />
+                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px] uppercase" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value, package: '' })} placeholder="Contoh: Pelanggan berhenti berlangganan" />
                       </div>
                     ) : (
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Kendala</label>
-                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px]" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value, package: '' })} />
+                        <textarea className="w-full px-4 py-2 rounded-lg border border-gray-300 focus:ring-2 focus:ring-blue-500 focus:border-transparent outline-none transition-all min-h-[80px] uppercase" value={report.issue} onChange={e => setReport({ ...report, issue: e.target.value, package: '' })} />
                       </div>
                     )}
                     <div>
@@ -3337,13 +3347,16 @@ function formatTemplatePreview(
       : type === 'dismantle'
         ? 'Dismantle / Pelepasan'
         : 'Pemasangan Baru';
-  const detailLabel = type === 'maintenance' || type === 'dismantle' ? t.issue : t.package;
+  const detailLabel =
+    type === 'maintenance' || type === 'dismantle'
+      ? t.issue.toUpperCase()
+      : t.package;
 
   let rendered = template
     .replace(/\{type\}/g, typeLabel)
     .replace(/\{id\}/g, String(t.id))
-    .replace(/\{customerName\}/g, t.customerName)
-    .replace(/\{address\}/g, t.address)
+    .replace(/\{customerName\}/g, t.customerName.toUpperCase())
+    .replace(/\{address\}/g, t.address.toUpperCase())
     .replace(/\{phone\}/g, t.phone)
     .replace(/\{detail\}/g, detailLabel)
     .replace(/\{report\}/g, t.report);
