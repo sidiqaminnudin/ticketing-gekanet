@@ -3230,58 +3230,59 @@ type PreviewType = 'installation' | 'maintenance' | 'dismantle' | 'closed';
 
 const PROFESSIONAL_TEMPLATES = {
   templateInstallation:
-    '📌 *GEKANET — TIKET PEMASANGAN*\n' +
-    'No. Tiket: *#{id}*\n\n' +
-    '*Data Pelanggan*\n' +
-    '• Nama: {customerName}\n' +
-    '• Kontak: {phone}\n' +
-    '• Alamat: {address}\n' +
+    '*TIKET PEMASANGAN #{id}*\n' +
+    '────────────────────\n\n' +
+    '*Detail Pelanggan:*\n' +
+    '• *Nama:* {customerName}\n' +
+    '• *Kontak:* {phone}\n' +
+    '• *Alamat:* {address}\n' +
     '{location}\n\n' +
-    '*Detail Pekerjaan*\n' +
-    '• Paket: {detail}\n' +
+    '*Paket Layanan:*\n' +
+    '{detail}\n' +
     '{technician}\n' +
     '{notes}\n\n' +
-    '*Tautan Tiket*\n' +
+    '*Tautan Tiket:*\n' +
     '{link}',
   templateMaintenance:
-    '🛠️ *GEKANET — TIKET MAINTENANCE*\n' +
-    'No. Tiket: *#{id}*\n\n' +
-    '*Data Pelanggan*\n' +
-    '• Nama: {customerName}\n' +
-    '• Kontak: {phone}\n' +
-    '• Alamat: {address}\n' +
+    '*TIKET MAINTENANCE #{id}*\n' +
+    '────────────────────\n\n' +
+    '*Detail Pelanggan:*\n' +
+    '• *Nama:* {customerName}\n' +
+    '• *Kontak:* {phone}\n' +
+    '• *Alamat:* {address}\n' +
     '{location}\n\n' +
-    '*Detail Gangguan*\n' +
-    '• Kendala: {detail}\n' +
+    '*Deskripsi Kendala:*\n' +
+    '{detail}\n' +
     '{technician}\n' +
     '{notes}\n\n' +
-    '*Tautan Tiket*\n' +
+    '*Tautan Tiket:*\n' +
     '{link}',
   templateDismantle:
-    '📦 *GEKANET — TIKET DISMANTLE*\n' +
-    'No. Tiket: *#{id}*\n\n' +
-    '*Data Pelanggan*\n' +
-    '• Nama: {customerName}\n' +
-    '• Kontak: {phone}\n' +
-    '• Alamat: {address}\n' +
+    '*TIKET DISMANTLE #{id}*\n' +
+    '────────────────────\n\n' +
+    '*Detail Pelanggan:*\n' +
+    '• *Nama:* {customerName}\n' +
+    '• *Kontak:* {phone}\n' +
+    '• *Alamat:* {address}\n' +
     '{location}\n\n' +
-    '*Detail Pekerjaan*\n' +
-    '• Alasan: {detail}\n' +
+    '*Alasan Dismantle:*\n' +
+    '{detail}\n' +
     '{technician}\n' +
     '{notes}\n\n' +
-    '*Tautan Tiket*\n' +
+    '*Tautan Tiket:*\n' +
     '{link}',
   templateClosed:
-    '✅ *GEKANET — TIKET SELESAI*\n' +
-    'No. Tiket: *#{id}* ({type})\n\n' +
-    '*Data Pelanggan*\n' +
-    '• Nama: {customerName}\n' +
-    '• Alamat: {address}\n\n' +
-    '*Laporan Penyelesaian*\n' +
-    '• Teknisi: {technician}\n' +
-    '• Tindakan: {report}\n' +
+    '*TIKET SELESAI #{id}*\n' +
+    '────────────────────\n\n' +
+    '*Detail Pelanggan:*\n' +
+    '• *Nama:* {customerName}\n' +
+    '• *Alamat:* {address}\n\n' +
+    '*Laporan Penyelesaian:*\n' +
+    '• *Jenis:* {type}\n' +
+    '• *Teknisi:* {technician}\n' +
+    '• *Tindakan:* {report}\n' +
     '{notes}\n\n' +
-    '*Tautan Tiket*\n' +
+    '*Tautan Tiket:*\n' +
     '{link}',
 };
 
@@ -3293,18 +3294,20 @@ function replaceSmartPreviewField(
   bareWhenStandalone = false
 ): string {
   const escaped = token.replace(/[{}]/g, '\\$&');
+  const formatLabel = (label: string) =>
+    label.endsWith('*') ? `${label.slice(0, -1)}:*` : `${label}:`;
   return text
     .split('\n')
     .flatMap((line) => {
       if (!new RegExp(escaped).test(line)) return [line];
       if (line.trim() === token) {
-        return value ? [bareWhenStandalone ? value : `${standaloneLabel}: ${value}`] : [];
+        return value ? [bareWhenStandalone ? value : `${formatLabel(standaloneLabel)} ${value}`] : [];
       }
       const beforeToken = line.slice(0, line.indexOf(token));
-      if (/:\s*$/.test(beforeToken)) {
+      if (/:\*?\s*$/.test(beforeToken)) {
         return [line.replace(new RegExp(escaped, 'g'), value || '-')];
       }
-      const replacement = value ? `\n${standaloneLabel}: ${value}` : '';
+      const replacement = value ? `\n${formatLabel(standaloneLabel)} ${value}` : '';
       return [line.replace(new RegExp(escaped, 'g'), replacement)];
     })
     .join('\n');
@@ -3345,11 +3348,11 @@ function formatTemplatePreview(
     .replace(/\{detail\}/g, detailLabel)
     .replace(/\{report\}/g, t.report);
 
-  rendered = replaceSmartPreviewField(rendered, '{technician}', t.technicianName, '• Teknisi');
-  rendered = replaceSmartPreviewField(rendered, '{location}', t.locationUrl, '• Lokasi');
-  rendered = replaceSmartPreviewField(rendered, '{notes}', t.technicianNotes, '• Catatan');
-  rendered = replaceSmartPreviewField(rendered, '{media}', '', '• Lampiran');
-  rendered = replaceSmartPreviewField(rendered, '{link}', t.link, '• Link Tiket', true);
+  rendered = replaceSmartPreviewField(rendered, '{technician}', t.technicianName, '• *Teknisi*');
+  rendered = replaceSmartPreviewField(rendered, '{location}', t.locationUrl, '• *Titik Lokasi*');
+  rendered = replaceSmartPreviewField(rendered, '{notes}', t.technicianNotes, '• *Catatan*');
+  rendered = replaceSmartPreviewField(rendered, '{media}', '', '• *Lampiran*');
+  rendered = replaceSmartPreviewField(rendered, '{link}', t.link, '• *Tautan Tiket*', true);
 
   return rendered
     .replace(/[ \t]+\n/g, '\n')

@@ -813,58 +813,59 @@ function getDefaultSettings() {
   return {
     whatsappGroup: "",
     templateInstallation:
-      "📌 *GEKANET — TIKET PEMASANGAN*\n" +
-      "No. Tiket: *#{id}*\n\n" +
-      "*Data Pelanggan*\n" +
-      "• Nama: {customerName}\n" +
-      "• Kontak: {phone}\n" +
-      "• Alamat: {address}\n" +
+      "*TIKET PEMASANGAN #{id}*\n" +
+      "────────────────────\n\n" +
+      "*Detail Pelanggan:*\n" +
+      "• *Nama:* {customerName}\n" +
+      "• *Kontak:* {phone}\n" +
+      "• *Alamat:* {address}\n" +
       "{location}\n\n" +
-      "*Detail Pekerjaan*\n" +
-      "• Paket: {detail}\n" +
+      "*Paket Layanan:*\n" +
+      "{detail}\n" +
       "{technician}\n" +
       "{notes}\n\n" +
-      "*Tautan Tiket*\n" +
+      "*Tautan Tiket:*\n" +
       "{link}",
     templateMaintenance:
-      "🛠️ *GEKANET — TIKET MAINTENANCE*\n" +
-      "No. Tiket: *#{id}*\n\n" +
-      "*Data Pelanggan*\n" +
-      "• Nama: {customerName}\n" +
-      "• Kontak: {phone}\n" +
-      "• Alamat: {address}\n" +
+      "*TIKET MAINTENANCE #{id}*\n" +
+      "────────────────────\n\n" +
+      "*Detail Pelanggan:*\n" +
+      "• *Nama:* {customerName}\n" +
+      "• *Kontak:* {phone}\n" +
+      "• *Alamat:* {address}\n" +
       "{location}\n\n" +
-      "*Detail Gangguan*\n" +
-      "• Kendala: {detail}\n" +
+      "*Deskripsi Kendala:*\n" +
+      "{detail}\n" +
       "{technician}\n" +
       "{notes}\n\n" +
-      "*Tautan Tiket*\n" +
+      "*Tautan Tiket:*\n" +
       "{link}",
     templateDismantle:
-      "📦 *GEKANET — TIKET DISMANTLE*\n" +
-      "No. Tiket: *#{id}*\n\n" +
-      "*Data Pelanggan*\n" +
-      "• Nama: {customerName}\n" +
-      "• Kontak: {phone}\n" +
-      "• Alamat: {address}\n" +
+      "*TIKET DISMANTLE #{id}*\n" +
+      "────────────────────\n\n" +
+      "*Detail Pelanggan:*\n" +
+      "• *Nama:* {customerName}\n" +
+      "• *Kontak:* {phone}\n" +
+      "• *Alamat:* {address}\n" +
       "{location}\n\n" +
-      "*Detail Pekerjaan*\n" +
-      "• Alasan: {detail}\n" +
+      "*Alasan Dismantle:*\n" +
+      "{detail}\n" +
       "{technician}\n" +
       "{notes}\n\n" +
-      "*Tautan Tiket*\n" +
+      "*Tautan Tiket:*\n" +
       "{link}",
     templateClosed:
-      "✅ *GEKANET — TIKET SELESAI*\n" +
-      "No. Tiket: *#{id}* ({type})\n\n" +
-      "*Data Pelanggan*\n" +
-      "• Nama: {customerName}\n" +
-      "• Alamat: {address}\n\n" +
-      "*Laporan Penyelesaian*\n" +
-      "• Teknisi: {technician}\n" +
-      "• Tindakan: {report}\n" +
+      "*TIKET SELESAI #{id}*\n" +
+      "────────────────────\n\n" +
+      "*Detail Pelanggan:*\n" +
+      "• *Nama:* {customerName}\n" +
+      "• *Alamat:* {address}\n\n" +
+      "*Laporan Penyelesaian:*\n" +
+      "• *Jenis:* {type}\n" +
+      "• *Teknisi:* {technician}\n" +
+      "• *Tindakan:* {report}\n" +
       "{notes}\n\n" +
-      "*Tautan Tiket*\n" +
+      "*Tautan Tiket:*\n" +
       "{link}",
     mediaRetentionDays: 60,
   };

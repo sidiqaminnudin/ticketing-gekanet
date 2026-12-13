@@ -273,6 +273,10 @@ function replaceSmartField(
   const lines = text.split("\n");
   const out: string[] = [];
 
+  // Handle standalone label with trailing bold marker: "• *Titik Lokasi*" -> "• *Titik Lokasi:*"
+  const formatLabel = (label: string) =>
+    label.endsWith("*") ? `${label.slice(0, -1)}:*` : `${label}:`;
+
   for (const line of lines) {
     const tokenRegex = new RegExp(escaped, "g");
     if (!tokenRegex.test(line)) {
@@ -283,22 +287,22 @@ function replaceSmartField(
     // Case 1: Line contains ONLY this token (e.g. "{notes}" or "{link}")
     if (line.trim() === token) {
       if (value) {
-        out.push(bareWhenStandalone ? value : `${standaloneLabel}: ${value}`);
+        out.push(bareWhenStandalone ? value : `${formatLabel(standaloneLabel)} ${value}`);
       }
       // If empty, drop the entire blank line cleanly
       continue;
     }
 
-    // Case 2: Token appears after an explicit label on the same line (e.g. "• Teknisi: {technician}")
+    // Case 2: Token appears after an explicit label on the same line (e.g. "• *Teknisi:* {technician}")
     const beforeToken = line.slice(0, line.indexOf(token));
-    const hasInlineLabel = /:\s*$/.test(beforeToken);
+    const hasInlineLabel = /:\*?\s*$/.test(beforeToken);
     if (hasInlineLabel) {
       out.push(line.replace(new RegExp(escaped, "g"), value || "-"));
       continue;
     }
 
     // Case 3: Token appended inline after another field
-    const replacement = value ? `\n${standaloneLabel}: ${value}` : "";
+    const replacement = value ? `\n${formatLabel(standaloneLabel)} ${value}` : "";
     out.push(line.replace(new RegExp(escaped, "g"), replacement));
   }
 
@@ -359,21 +363,21 @@ export function renderTicketTemplate(
     rendered,
     "{technician}",
     technicianNames.join(", "),
-    "• Teknisi"
+    "• *Teknisi*"
   );
-  rendered = replaceSmartField(rendered, "{location}", locationUrl, "• Lokasi");
-  rendered = replaceSmartField(rendered, "{notes}", notesValue, "• Catatan");
+  rendered = replaceSmartField(rendered, "{location}", locationUrl, "• *Titik Lokasi*");
+  rendered = replaceSmartField(rendered, "{notes}", notesValue, "• *Catatan*");
   rendered = replaceSmartField(
     rendered,
     "{media}",
     mediaList.join("\n"),
-    "• Lampiran"
+    "• *Lampiran*"
   );
   rendered = replaceSmartField(
     rendered,
     "{link}",
     ticketLink,
-    "• Link Tiket",
+    "• *Tautan Tiket*",
     true
   );
 
@@ -520,7 +524,7 @@ export async function sendNewTicketNotification(
     });
 
     if (options.isReminder) {
-      message = `🔔 *[REMINDER]*\n${message}`;
+      message = `*[REMINDER]*\n${message}`;
     }
 
     await sendNotification(
