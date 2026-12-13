@@ -144,13 +144,13 @@ END;
 INSERT OR IGNORE INTO settings (key, value, description) VALUES
     ('whatsapp_group',        '',
      'WhatsApp group ID or number for notifications'),
-    ('template_installation', 'Tiket Pemasangan Baru!' || char(10) || 'ID: {id}' || char(10) || 'Pelanggan: {customerName}' || char(10) || 'Alamat: {address}' || char(10) || 'Paket: {detail}' || char(10) || 'Teknisi: {technician}{location}{link}',
+    ('template_installation', '*📌 TIKET BARU — {type}*' || char(10) || '────────────────────' || char(10) || '*No. Tiket* : #{id}' || char(10) || '*Pelanggan* : {customerName}' || char(10) || '*Kontak*    : {phone}' || char(10) || '*Alamat*    : {address}' || char(10) || '*Paket*     : {detail}{technician}{location}{notes}{link}',
      'WA message template for installation tickets'),
-    ('template_maintenance',  'Tiket Maintenance Baru!' || char(10) || 'ID: {id}' || char(10) || 'Pelanggan: {customerName}' || char(10) || 'Alamat: {address}' || char(10) || 'Kendala: {detail}' || char(10) || 'Teknisi: {technician}{location}{link}',
+    ('template_maintenance',  '*🛠️ TIKET BARU — {type}*' || char(10) || '────────────────────' || char(10) || '*No. Tiket* : #{id}' || char(10) || '*Pelanggan* : {customerName}' || char(10) || '*Kontak*    : {phone}' || char(10) || '*Alamat*    : {address}' || char(10) || '*Kendala*   : {detail}{technician}{location}{notes}{link}',
      'WA message template for maintenance tickets'),
-    ('template_dismantle',    'Tiket Dismantle Baru!' || char(10) || 'ID: {id}' || char(10) || 'Pelanggan: {customerName}' || char(10) || 'Alamat: {address}' || char(10) || 'Alasan: {detail}' || char(10) || 'Teknisi: {technician}{location}{link}',
+    ('template_dismantle',    '*📦 TIKET BARU — {type}*' || char(10) || '────────────────────' || char(10) || '*No. Tiket* : #{id}' || char(10) || '*Pelanggan* : {customerName}' || char(10) || '*Kontak*    : {phone}' || char(10) || '*Alamat*    : {address}' || char(10) || '*Alasan*    : {detail}{technician}{location}{notes}{link}',
      'WA message template for dismantle tickets'),
-    ('template_closed',       'Tiket {id} Selesai!' || char(10) || 'Pelanggan: {customerName}' || char(10) || 'Status: Selesai' || char(10) || 'Teknisi: {technician}' || char(10) || 'Laporan: {report}{location}{link}',
+    ('template_closed',       '*✅ TIKET SELESAI — {type}*' || char(10) || '────────────────────' || char(10) || '*No. Tiket* : #{id}' || char(10) || '*Pelanggan* : {customerName}' || char(10) || '*Alamat*    : {address}' || char(10) || '*Teknisi*   : {technician}' || char(10) || '*Tindakan*  : {report}{notes}{link}{media}',
      'WA message template for closed tickets'),
     ('media_retention_days',  '60',
      'Number of days to retain uploaded media files');
@@ -168,3 +168,14 @@ CREATE TABLE IF NOT EXISTS logs (
 
 CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs (timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_logs_action    ON logs (action);
+
+-- =============================================================================
+-- 8. SHORT_LINKS TABLE (Built-in URL shortener for long Maps/attachment URLs)
+-- =============================================================================
+CREATE TABLE IF NOT EXISTS short_links (
+    code       TEXT PRIMARY KEY,
+    target_url TEXT NOT NULL UNIQUE,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_short_links_target ON short_links (target_url);

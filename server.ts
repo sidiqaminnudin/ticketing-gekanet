@@ -165,26 +165,58 @@ const storage = multer.diskStorage({
   },
   filename: (_req, file, cb) => {
     const uniqueSuffix = Date.now() + "-" + Math.round(Math.random() * 1e9);
-    cb(null, uniqueSuffix + "-" + file.originalname);
+    const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, "_");
+    cb(null, `${uniqueSuffix}-${safeName}`);
   },
 });
 
 const upload = multer({
   storage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
+  limits: { fileSize: 15 * 1024 * 1024 }, // 15MB (images, videos, PDF, docs, archives, etc.)
 });
 
-app.post("/api/upload", upload.single("file"), (req, res) => {
-  if (!req.file) {
-    return res.status(400).json({ message: "No file uploaded" });
-  }
-  res.json({
-    url: `/uploads/${req.file.filename}`,
-    name: req.file.originalname,
+app.post("/api/upload", (req, res) => {
+  upload.single("file")(req, res, (err: any) => {
+    if (err) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({ message: "Ukuran file maksimal 15MB" });
+      }
+      return res.status(400).json({ message: err.message || "Gagal mengunggah file" });
+    }
+    if (!req.file) {
+      return res.status(400).json({ message: "No file uploaded" });
+    }
+    res.json({
+      url: `/uploads/${req.file.filename}`,
+      name: req.file.originalname,
+      mimeType: req.file.mimetype,
+      size: req.file.size,
+    });
   });
 });
 
 app.use("/uploads", express.static(UPLOADS_DIR));
+
+// ─── Built-in Short Link Redirects ─────────────────────────────────────────────
+/** Short ticket link: /t/1410 → /?ticketId=1410 */
+app.get("/t/:id", (req, res) => {
+  const id = encodeURIComponent(req.params.id);
+  res.redirect(302, `/?ticketId=${id}`);
+});
+
+/** Short URL redirector: /s/aB3x9K → original long URL (e.g. Google Maps) */
+app.get("/s/:code", async (req, res) => {
+  try {
+    const targetUrl = await db.shortLinks.resolve(req.params.code);
+    if (!targetUrl) {
+      return res.status(404).send("Short link tidak ditemukan.");
+    }
+    res.redirect(302, targetUrl);
+  } catch (err) {
+    console.error("[ShortLink] Resolve error:", err);
+    res.status(500).send("Gagal membuka short link.");
+  }
+});
 
 // ─── URL Resolver Helper ───────────────────────────────────────────────────────
 async function resolveUrl(url: string): Promise<string> {

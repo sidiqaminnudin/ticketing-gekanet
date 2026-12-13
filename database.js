@@ -17,6 +17,7 @@
 
 import fs from "fs";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import { createRequire } from "module";
 
@@ -201,6 +202,14 @@ function initSchema(db) {
 
     CREATE INDEX IF NOT EXISTS idx_logs_timestamp ON logs (timestamp DESC);
     CREATE INDEX IF NOT EXISTS idx_logs_action    ON logs (action);
+
+    CREATE TABLE IF NOT EXISTS short_links (
+      code       TEXT PRIMARY KEY,
+      target_url TEXT NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_short_links_target ON short_links (target_url);
   `);
 
   ensureTicketColumns(db);
@@ -703,6 +712,60 @@ const logs = {
   },
 };
 
+// ─── Short Links API (Built-in URL Shortener) ─────────────────────────────────
+const SHORT_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+function generateShortCode(length = 6) {
+  const bytes = crypto.randomBytes(length);
+  let code = "";
+  for (let i = 0; i < length; i++) {
+    code += SHORT_ALPHABET[bytes[i] % SHORT_ALPHABET.length];
+  }
+  return code;
+}
+
+const shortLinks = {
+  /** Return an existing short code for targetUrl or create a new unique 6-char code. */
+  async getOrCreate(targetUrl) {
+    const cleanUrl = String(targetUrl || "").trim();
+    if (!cleanUrl) return null;
+
+    const existing = await query(
+      "SELECT code FROM short_links WHERE target_url = ? LIMIT 1",
+      [cleanUrl]
+    );
+    if (existing.length) return existing[0].code;
+
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const code = generateShortCode(6);
+      try {
+        await run(
+          "INSERT INTO short_links (code, target_url) VALUES (?, ?)",
+          [code, cleanUrl]
+        );
+        return code;
+      } catch (err) {
+        // Retry if code collision; if target_url raced, return existing
+        const race = await query(
+          "SELECT code FROM short_links WHERE target_url = ? LIMIT 1",
+          [cleanUrl]
+        );
+        if (race.length) return race[0].code;
+      }
+    }
+    throw new Error("Failed to generate unique short link code");
+  },
+
+  /** Resolve a short code back to its target URL. */
+  async resolve(code) {
+    const rows = await query(
+      "SELECT target_url FROM short_links WHERE code = ? LIMIT 1",
+      [code]
+    );
+    return rows[0]?.target_url ?? null;
+  },
+};
+
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 function normaliseTicket(row) {
   const ids = row.assigned_technician_ids
@@ -748,12 +811,40 @@ function buildAssignedIds(data) {
 
 function getDefaultSettings() {
   return {
-    whatsappGroup:        "",
-    templateInstallation: "Tiket Pemasangan Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nPaket: {detail}\nTeknisi: {technician}{location}{link}",
-    templateMaintenance:  "Tiket Maintenance Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nKendala: {detail}\nTeknisi: {technician}{location}{link}",
-    templateDismantle:    "Tiket Dismantle Baru!\nID: {id}\nPelanggan: {customerName}\nAlamat: {address}\nAlasan: {detail}\nTeknisi: {technician}{location}{link}",
-    templateClosed:       "Tiket {id} Selesai!\nPelanggan: {customerName}\nStatus: Selesai\nTeknisi: {technician}\nLaporan: {report}{location}{link}",
-    mediaRetentionDays:   60,
+    whatsappGroup: "",
+    templateInstallation:
+      "*📌 TIKET BARU — {type}*\n" +
+      "────────────────────\n" +
+      "*No. Tiket* : #{id}\n" +
+      "*Pelanggan* : {customerName}\n" +
+      "*Kontak*    : {phone}\n" +
+      "*Alamat*    : {address}\n" +
+      "*Paket*     : {detail}{technician}{location}{notes}{link}",
+    templateMaintenance:
+      "*🛠️ TIKET BARU — {type}*\n" +
+      "────────────────────\n" +
+      "*No. Tiket* : #{id}\n" +
+      "*Pelanggan* : {customerName}\n" +
+      "*Kontak*    : {phone}\n" +
+      "*Alamat*    : {address}\n" +
+      "*Kendala*   : {detail}{technician}{location}{notes}{link}",
+    templateDismantle:
+      "*📦 TIKET BARU — {type}*\n" +
+      "────────────────────\n" +
+      "*No. Tiket* : #{id}\n" +
+      "*Pelanggan* : {customerName}\n" +
+      "*Kontak*    : {phone}\n" +
+      "*Alamat*    : {address}\n" +
+      "*Alasan*    : {detail}{technician}{location}{notes}{link}",
+    templateClosed:
+      "*✅ TIKET SELESAI — {type}*\n" +
+      "────────────────────\n" +
+      "*No. Tiket* : #{id}\n" +
+      "*Pelanggan* : {customerName}\n" +
+      "*Alamat*    : {address}\n" +
+      "*Teknisi*   : {technician}\n" +
+      "*Tindakan*  : {report}{notes}{link}{media}",
+    mediaRetentionDays: 60,
   };
 }
 
@@ -787,6 +878,7 @@ const db = {
   tickets,
   settings,
   logs,
+  shortLinks,
 
   driver: DRIVER,
   dbFile: SQLITE_FILE,

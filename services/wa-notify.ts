@@ -2,11 +2,25 @@
  * services/wa-notify.ts
  * ─────────────────────
  * Singleton holder for the whatsapp-web.js client.
- * Provides fire-and-forget notification helpers for ticket events.
+ * Provides fire-and-forget notification helpers for ticket events:
+ *  - Professional, clean template rendering (no blank gaps / duplicate labels)
+ *  - Built-in URL shortening for long Google Maps & file URLs (/s/:code) + /t/:id
+ *  - Sends supporting files (images, videos, PDF, Office docs, archives, etc.)
+ *    directly to WhatsApp with the notification message as the caption.
  */
+
+import fs from "fs";
+import path from "path";
+import { createRequire } from "module";
 
 // @ts-ignore – database.js has no TS declarations
 import db from "../database.js";
+
+const _require = createRequire(import.meta.url);
+const UPLOADS_DIR = path.join(process.cwd(), "uploads");
+const MAX_WA_MEDIA_BYTES = 16 * 1024 * 1024; // 16 MB
+const MAX_WA_CAPTION_LEN = 1000;
+const SHORTEN_THRESHOLD = 50;
 
 // ═════════════════════════════════════════════════════════════════════════════
 // SINGLETON CLIENT
@@ -40,12 +54,19 @@ export interface NotificationTicket {
   technician_notes?: string | null;
   report?: string | null;
   attachment_url?: string | null;
+  attachment_name?: string | null;
   report_attachment_url?: string | null;
+  report_attachment_name?: string | null;
 }
 
 export interface NotifyOptions {
   origin?: string;
   isReminder?: boolean;
+}
+
+interface LocalAttachment {
+  filePath: string;
+  originalName: string;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -77,16 +98,6 @@ async function resolveNames(userIds: (string | number)[]): Promise<string[]> {
   } catch {
     return [];
   }
-}
-
-async function send(groupId: string, message: string): Promise<void> {
-  if (!_client) {
-    console.log("[WA-notify] Client not connected — skipping send.");
-    return;
-  }
-
-  const chatId = groupId.includes("@") ? groupId : `${groupId}@g.us`;
-  await _client.sendMessage(chatId, message);
 }
 
 function isLocalhostUrl(url: string): boolean {
@@ -123,7 +134,106 @@ function toAbsoluteUrl(url: string, baseUrl: string): string {
 }
 
 /**
- * Render all supported WhatsApp template variables:
+ * Shorten long URLs using the built-in SQLite shortener (/s/:code).
+ * Falls back gracefully to the original URL on error.
+ */
+export async function shortenUrl(url: string, baseUrl: string): Promise<string> {
+  const clean = (url || "").trim();
+  if (!clean) return "";
+  if (clean.length <= SHORTEN_THRESHOLD) return clean;
+  if (clean.startsWith(`${baseUrl}/s/`) || clean.startsWith(`${baseUrl}/t/`)) {
+    return clean;
+  }
+
+  try {
+    const code = await db.shortLinks.getOrCreate(clean);
+    if (code) {
+      return `${baseUrl}/s/${code}`;
+    }
+  } catch (err) {
+    console.error("[WA-notify] shortenUrl failed:", err);
+  }
+  return clean;
+}
+
+/**
+ * Resolve a local `/uploads/...` URL to a verified file path inside UPLOADS_DIR.
+ */
+function resolveLocalAttachment(
+  attachmentUrl?: string | null,
+  originalName?: string | null
+): LocalAttachment | null {
+  if (!attachmentUrl) return null;
+  const clean = attachmentUrl.trim();
+  if (!clean.startsWith("/uploads/")) return null;
+
+  const filename = path.basename(clean);
+  if (!filename) return null;
+
+  const filePath = path.join(UPLOADS_DIR, filename);
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0 || stat.size > MAX_WA_MEDIA_BYTES) {
+      return null;
+    }
+    return {
+      filePath,
+      originalName: (originalName || filename).trim(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Replace a placeholder cleanly whether the template already includes a label
+ * on the same line (e.g. `Teknisi: {technician}`) or places the token standalone
+ * (e.g. `{technician}` on its own or appended inline).
+ */
+function replaceSmartField(
+  text: string,
+  token: string,
+  value: string,
+  standaloneLabel: string
+): string {
+  const escaped = token.replace(/[{}]/g, "\\$&");
+  const lines = text.split("\n");
+  const out: string[] = [];
+
+  for (const line of lines) {
+    const tokenRegex = new RegExp(escaped, "g");
+    if (!tokenRegex.test(line)) {
+      out.push(line);
+      continue;
+    }
+
+    // Case 1: Line contains ONLY this token (e.g. "{notes}")
+    if (line.trim() === token) {
+      if (value) {
+        out.push(`${standaloneLabel}: ${value}`);
+      }
+      // If empty, drop the entire blank line cleanly
+      continue;
+    }
+
+    // Case 2: Token appears after an explicit label on the same line (e.g. "*Teknisi* : {technician}")
+    const beforeToken = line.slice(0, line.indexOf(token));
+    const hasInlineLabel = /:\s*$/.test(beforeToken);
+    if (hasInlineLabel) {
+      out.push(line.replace(new RegExp(escaped, "g"), value || "-"));
+      continue;
+    }
+
+    // Case 3: Token appended inline after another field (e.g. "*Paket* : {detail}{technician}{location}")
+    const replacement = value ? `\n${standaloneLabel}: ${value}` : "";
+    out.push(line.replace(new RegExp(escaped, "g"), replacement));
+  }
+
+  return out.join("\n");
+}
+
+/**
+ * Render all supported WhatsApp template variables cleanly:
  * {id}, {type}, {customerName}, {address}, {phone}, {detail},
  * {location}, {report}, {notes}, {technician}, {media}, {link}
  */
@@ -131,7 +241,13 @@ export function renderTicketTemplate(
   template: string,
   ticket: NotificationTicket,
   technicianNames: string[],
-  options: { origin?: string; mode: "new" | "closed" }
+  options: {
+    origin?: string;
+    mode: "new" | "closed";
+    shortLocationUrl?: string;
+    mediaUrls?: string[];
+    omitMediaText?: boolean;
+  }
 ): string {
   const baseUrl = resolveBaseUrl(options.origin);
   const displayId = String(ticket.external_id ?? ticket.id);
@@ -141,38 +257,112 @@ export function renderTicketTemplate(
       ? (ticket.package_name ?? "")
       : (ticket.issue ?? "");
 
-  const locationStr = ticket.location_url
-    ? `\nLokasi: ${ticket.location_url}`
-    : "";
+  const locationUrl = (options.shortLocationUrl ?? ticket.location_url ?? "").trim();
+  const ticketLink = `${baseUrl}/t/${displayId}`;
 
-  const ticketLink = `${baseUrl}/?ticketId=${displayId}`;
-  const linkStr = `\nLink Tiket: ${ticketLink}`;
-
-  const notesValue =
+  const notesValue = (
     options.mode === "closed"
       ? (ticket.technician_notes || ticket.notes || "")
-      : (ticket.notes || ticket.technician_notes || "");
+      : (ticket.notes || ticket.technician_notes || "")
+  ).trim();
 
-  const mediaUrls = [ticket.attachment_url, ticket.report_attachment_url]
-    .filter((u): u is string => Boolean(u && u.trim()))
-    .map((u) => toAbsoluteUrl(u.trim(), baseUrl));
-  const mediaStr = mediaUrls.length ? `\n${mediaUrls.join("\n")}` : "";
+  const mediaList = options.omitMediaText
+    ? []
+    : (options.mediaUrls ??
+        [ticket.attachment_url, ticket.report_attachment_url]
+          .filter((u): u is string => Boolean(u && u.trim()))
+          .map((u) => toAbsoluteUrl(u.trim(), baseUrl)));
 
-  return template
+  let rendered = template
     .replace(/\{type\}/g, typeLabel)
     .replace(/\{id\}/g, displayId)
-    .replace(/\{customerName\}/g, ticket.customer_name || "")
-    .replace(/\{address\}/g, ticket.address || "")
-    .replace(/\{phone\}/g, ticket.phone || "")
-    .replace(/\{detail\}/g, detail)
-    .replace(/\{location\}/g, locationStr)
-    .replace(/\{report\}/g, ticket.report || "")
-    .replace(/\{notes\}/g, notesValue)
-    .replace(/\{technician\}/g, technicianNames.join(", "))
-    .replace(/\{media\}/g, mediaStr)
-    .replace(/\n?\{link\}/g, linkStr)
+    .replace(/\{customerName\}/g, ticket.customer_name || "-")
+    .replace(/\{address\}/g, ticket.address || "-")
+    .replace(/\{phone\}/g, ticket.phone || "-")
+    .replace(/\{detail\}/g, detail || "-")
+    .replace(/\{report\}/g, ticket.report || "-");
+
+  rendered = replaceSmartField(
+    rendered,
+    "{technician}",
+    technicianNames.join(", "),
+    "*Teknisi*   "
+  );
+  rendered = replaceSmartField(rendered, "{location}", locationUrl, "*Lokasi*    ");
+  rendered = replaceSmartField(rendered, "{notes}", notesValue, "*Catatan*   ");
+  rendered = replaceSmartField(
+    rendered,
+    "{media}",
+    mediaList.join("\n"),
+    "*Lampiran*  "
+  );
+  rendered = replaceSmartField(rendered, "{link}", ticketLink, "*Link Tiket*");
+
+  return rendered
+    .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+/**
+ * Send a WhatsApp notification; if a local supporting file is attached,
+ * send the file directly with the notification text as its caption.
+ */
+async function sendNotification(
+  groupId: string,
+  message: string,
+  attachment: LocalAttachment | null,
+  fallbackUrl?: string
+): Promise<void> {
+  if (!_client) {
+    console.log("[WA-notify] Client not connected — skipping send.");
+    return;
+  }
+
+  const chatId = groupId.includes("@") ? groupId : `${groupId}@g.us`;
+
+  if (attachment) {
+    try {
+      const { MessageMedia } = _require("whatsapp-web.js");
+      const media = MessageMedia.fromFilePath(attachment.filePath);
+      if (attachment.originalName) {
+        media.filename = attachment.originalName;
+      }
+
+      const isImage =
+        typeof media.mimetype === "string" &&
+        /^image\/(jpeg|jpg|png|webp|gif)$/i.test(media.mimetype);
+
+      // Images render inline; PDFs, docs, archives, videos, etc. are sent as documents
+      // so WhatsApp delivers all file types reliably with the notification as caption.
+      const sendOpts: Record<string, unknown> = {
+        sendMediaAsDocument: !isImage,
+      };
+
+      if (message.length <= MAX_WA_CAPTION_LEN) {
+        sendOpts.caption = message;
+        await _client.sendMessage(chatId, media, sendOpts);
+      } else {
+        // Caption exceeds WA limit: send file with filename caption, then full text
+        sendOpts.caption = `📎 ${attachment.originalName}`;
+        await _client.sendMessage(chatId, media, sendOpts);
+        await _client.sendMessage(chatId, message);
+      }
+      return;
+    } catch (mediaErr) {
+      console.error(
+        `[WA-notify] Failed to send attachment (${attachment.originalName}), falling back to text:`,
+        mediaErr
+      );
+      const fallbackMsg = fallbackUrl
+        ? `${message}\n*Lampiran*  : ${fallbackUrl}`
+        : message;
+      await _client.sendMessage(chatId, fallbackMsg);
+      return;
+    }
+  }
+
+  await _client.sendMessage(chatId, message);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -200,20 +390,43 @@ export async function sendNewTicketNotification(
     const template = await getSetting(templateKey);
     if (!template) return;
 
+    const baseUrl = resolveBaseUrl(options.origin);
     const names = await resolveNames(technicianIds);
+
+    const shortLocationUrl = ticket.location_url
+      ? await shortenUrl(ticket.location_url, baseUrl)
+      : "";
+
+    const localAttachment = resolveLocalAttachment(
+      ticket.attachment_url,
+      ticket.attachment_name
+    );
+
+    const fallbackAttachmentUrl = ticket.attachment_url
+      ? await shortenUrl(toAbsoluteUrl(ticket.attachment_url, baseUrl), baseUrl)
+      : "";
+
     let message = renderTicketTemplate(template, ticket, names, {
       origin: options.origin,
       mode: "new",
+      shortLocationUrl,
+      mediaUrls: fallbackAttachmentUrl ? [fallbackAttachmentUrl] : [],
+      omitMediaText: Boolean(localAttachment),
     });
 
     if (options.isReminder) {
-      message = `[REMINDER] ${message}`;
+      message = `*🔔 [REMINDER]*\n${message}`;
     }
 
-    await send(groupId, message);
+    await sendNotification(
+      groupId,
+      message,
+      localAttachment,
+      fallbackAttachmentUrl || undefined
+    );
 
     console.log(
-      `[WA-notify] ${options.isReminder ? "Reminder" : "New-ticket"} notification sent for #${ticket.external_id ?? ticket.id}`
+      `[WA-notify] ${options.isReminder ? "Reminder" : "New-ticket"} notification sent for #${ticket.external_id ?? ticket.id}${localAttachment ? ` (with file: ${localAttachment.originalName})` : ""}`
     );
   } catch (err) {
     console.error("[WA-notify] sendNewTicketNotification failed:", err);
@@ -234,16 +447,42 @@ export async function sendTicketClosedNotification(
     const template = await getSetting("template_closed");
     if (!template) return;
 
+    const baseUrl = resolveBaseUrl(options.origin);
     const names = await resolveNames(technicianIds);
+
+    const shortLocationUrl = ticket.location_url
+      ? await shortenUrl(ticket.location_url, baseUrl)
+      : "";
+
+    const localAttachment = resolveLocalAttachment(
+      ticket.report_attachment_url,
+      ticket.report_attachment_name
+    );
+
+    const fallbackMediaUrls: string[] = [];
+    if (ticket.report_attachment_url) {
+      fallbackMediaUrls.push(
+        await shortenUrl(toAbsoluteUrl(ticket.report_attachment_url, baseUrl), baseUrl)
+      );
+    }
+
     const message = renderTicketTemplate(template, ticket, names, {
       origin: options.origin,
       mode: "closed",
+      shortLocationUrl,
+      mediaUrls: fallbackMediaUrls,
+      omitMediaText: Boolean(localAttachment),
     });
 
-    await send(groupId, message);
+    await sendNotification(
+      groupId,
+      message,
+      localAttachment,
+      fallbackMediaUrls[0]
+    );
 
     console.log(
-      `[WA-notify] Closed notification sent for #${ticket.external_id ?? ticket.id}`
+      `[WA-notify] Closed notification sent for #${ticket.external_id ?? ticket.id}${localAttachment ? ` (with file: ${localAttachment.originalName})` : ""}`
     );
   } catch (err) {
     console.error("[WA-notify] sendTicketClosedNotification failed:", err);

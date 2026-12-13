@@ -1784,16 +1784,16 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload File Pendukung (Maks 10MB)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload File Pendukung (Maks 15MB)</label>
                     <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-xl hover:border-blue-400 transition-colors cursor-pointer relative">
                       <div className="space-y-1 text-center">
                         <Paperclip className="mx-auto h-12 w-12 text-gray-400" />
-                        <div className="flex text-sm text-gray-600">
+                        <div className="flex text-sm text-gray-600 justify-center">
                           <span className="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500">
                             {newTicket.attachmentName || "Pilih file untuk diunggah"}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-500">PNG, JPG, PDF up to 10MB</p>
+                        <p className="text-xs text-gray-500">Gambar, Video, PDF, DOCX, XLSX, TXT, ZIP, dll. (maks 15MB)</p>
                       </div>
                       <input
                         type="file"
@@ -1801,8 +1801,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
-                            if (file.size > 10 * 1024 * 1024) {
-                              alert("Ukuran file maksimal 10MB");
+                            if (file.size > 15 * 1024 * 1024) {
+                              alert("Ukuran file maksimal 15MB");
                               return;
                             }
                             const formData = new FormData();
@@ -1815,9 +1815,13 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                               if (res.ok) {
                                 const data = await res.json();
                                 setNewTicket({ ...newTicket, attachmentUrl: data.url, attachmentName: data.name });
+                              } else {
+                                const errData = await res.json().catch(() => ({}));
+                                alert(errData.message || "Gagal mengunggah file");
                               }
                             } catch (err) {
                               console.error(err);
+                              alert("Terjadi kesalahan saat mengunggah file");
                             }
                           }
                         }}
@@ -1959,16 +1963,16 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     </button>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload File Pendukung (Maks 10MB)</label>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Upload File Pendukung (Maks 15MB)</label>
                     <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-xl hover:border-blue-400 transition-colors cursor-pointer relative">
                       <div className="space-y-1 text-center">
                         <Paperclip className="mx-auto h-10 w-10 text-gray-400" />
-                        <div className="flex text-sm text-gray-600">
+                        <div className="flex text-sm text-gray-600 justify-center">
                           <span className="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500">
                             {editTicket.attachmentName || "Pilih file untuk diunggah"}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-500">PNG, JPG, PDF up to 10MB</p>
+                        <p className="text-xs text-gray-500">Gambar, Video, PDF, DOCX, XLSX, TXT, ZIP, dll. (maks 15MB)</p>
                       </div>
                       <input
                         type="file"
@@ -1976,8 +1980,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
-                            if (file.size > 10 * 1024 * 1024) {
-                              alert("Ukuran file maksimal 10MB");
+                            if (file.size > 15 * 1024 * 1024) {
+                              alert("Ukuran file maksimal 15MB");
                               return;
                             }
                             const formData = new FormData();
@@ -1990,9 +1994,13 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                               if (res.ok) {
                                 const data = await res.json();
                                 setEditTicket({ ...editTicket, attachmentUrl: data.url, attachmentName: data.name });
+                              } else {
+                                const errData = await res.json().catch(() => ({}));
+                                alert(errData.message || "Gagal mengunggah file");
                               }
                             } catch (err) {
                               console.error(err);
+                              alert("Terjadi kesalahan saat mengunggah file");
                             }
                           }
                         }}
@@ -2285,12 +2293,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <div className="mt-1 flex justify-center px-6 pt-5 pb-6 border-2 border-gray-300 border-dashed rounded-xl hover:border-blue-400 transition-colors cursor-pointer relative">
                       <div className="space-y-1 text-center">
                         <Paperclip className="mx-auto h-10 w-10 text-gray-400" />
-                        <div className="flex text-sm text-gray-600">
+                        <div className="flex text-sm text-gray-600 justify-center">
                           <span className="relative cursor-pointer bg-white rounded-md font-medium text-blue-600 hover:text-blue-500">
-                            {report.reportAttachmentName || "Pilih file media"}
+                            {report.reportAttachmentName || "Pilih file pendukung / media"}
                           </span>
                         </div>
-                        <p className="text-xs text-gray-500">PNG, JPG, PDF up to 10MB</p>
+                        <p className="text-xs text-gray-500">Gambar, Video, PDF, DOCX, XLSX, TXT, ZIP, dll. (maks 15MB)</p>
                       </div>
                       <input
                         type="file"
@@ -2298,8 +2306,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
-                            if (file.size > 10 * 1024 * 1024) {
-                              alert("Ukuran file maksimal 10MB");
+                            if (file.size > 15 * 1024 * 1024) {
+                              alert("Ukuran file maksimal 15MB");
                               return;
                             }
                             const formData = new FormData();
@@ -2312,9 +2320,13 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                               if (res.ok) {
                                 const data = await res.json();
                                 setReport({ ...report, reportAttachmentUrl: data.url, reportAttachmentName: data.name });
+                              } else {
+                                const errData = await res.json().catch(() => ({}));
+                                alert(errData.message || "Gagal mengunggah file");
                               }
                             } catch (err) {
                               console.error(err);
+                              alert("Terjadi kesalahan saat mengunggah file");
                             }
                           }
                         }}
@@ -2428,10 +2440,13 @@ function DetailItem({ icon: Icon, label, value }: { icon: any; label: string; va
 
 function MediaPlayer({ url, name }: { url: string; name?: string }) {
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const fileName = name || 'Unknown';
-  const isImage = /\.(jpg|jpeg|png|gif|webp)$/i.test(fileName);
-  const isVideo = /\.(mp4|webm|ogg)$/i.test(fileName);
-  const isAudio = /\.(mp3|wav|ogg)$/i.test(fileName);
+  const fileName = name || url.split('/').pop() || 'Lampiran';
+  const extMatch = fileName.match(/\.([a-z0-9]+)$/i);
+  const ext = extMatch ? extMatch[1].toUpperCase() : 'FILE';
+  const isImage = /\.(jpg|jpeg|png|gif|webp|bmp|svg)$/i.test(fileName);
+  const isVideo = /\.(mp4|webm|ogg|mov)$/i.test(fileName);
+  const isAudio = /\.(mp3|wav|m4a|aac)$/i.test(fileName);
+  const isPdf = /\.pdf$/i.test(fileName);
 
   const toggleFullscreen = () => {
     if (isImage || isVideo) {
@@ -2472,9 +2487,33 @@ function MediaPlayer({ url, name }: { url: string; name?: string }) {
       )}
 
       {!isImage && !isVideo && !isAudio && (
-        <div className="mt-3 p-3 bg-blue-50 rounded-xl border border-blue-100 flex items-center gap-3">
-          <Paperclip className="w-4 h-4 text-blue-600" />
-          <span className="text-xs text-blue-700 font-medium truncate">{name}</span>
+        <div className="mt-3 p-3 bg-blue-50/70 rounded-xl border border-blue-100 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="px-2 py-1 rounded-md bg-blue-600 text-white text-[10px] font-bold tracking-wide flex-shrink-0">
+              {ext}
+            </span>
+            <span className="text-xs text-blue-900 font-medium truncate">{fileName}</span>
+          </div>
+          <div className="flex items-center gap-1.5 flex-shrink-0">
+            {isPdf && (
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 text-xs font-medium text-blue-700 bg-white border border-blue-200 rounded-lg hover:bg-blue-50 transition-colors"
+              >
+                Buka
+              </a>
+            )}
+            <a
+              href={url}
+              download={fileName}
+              className="px-2.5 py-1 text-xs font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors inline-flex items-center gap-1"
+            >
+              <Download className="w-3 h-3" />
+              Unduh
+            </a>
+          </div>
         </div>
       )}
 
@@ -3124,6 +3163,65 @@ function UsersView({ users, onRefresh }: { users: User[]; onRefresh: () => void 
 // message before saving. Mirrors the placeholder logic in server.ts.
 type PreviewType = 'installation' | 'maintenance' | 'dismantle' | 'closed';
 
+const PROFESSIONAL_TEMPLATES = {
+  templateInstallation:
+    '*📌 TIKET BARU — {type}*\n' +
+    '────────────────────\n' +
+    '*No. Tiket* : #{id}\n' +
+    '*Pelanggan* : {customerName}\n' +
+    '*Kontak*    : {phone}\n' +
+    '*Alamat*    : {address}\n' +
+    '*Paket*     : {detail}{technician}{location}{notes}{link}',
+  templateMaintenance:
+    '*🛠️ TIKET BARU — {type}*\n' +
+    '────────────────────\n' +
+    '*No. Tiket* : #{id}\n' +
+    '*Pelanggan* : {customerName}\n' +
+    '*Kontak*    : {phone}\n' +
+    '*Alamat*    : {address}\n' +
+    '*Kendala*   : {detail}{technician}{location}{notes}{link}',
+  templateDismantle:
+    '*📦 TIKET BARU — {type}*\n' +
+    '────────────────────\n' +
+    '*No. Tiket* : #{id}\n' +
+    '*Pelanggan* : {customerName}\n' +
+    '*Kontak*    : {phone}\n' +
+    '*Alamat*    : {address}\n' +
+    '*Alasan*    : {detail}{technician}{location}{notes}{link}',
+  templateClosed:
+    '*✅ TIKET SELESAI — {type}*\n' +
+    '────────────────────\n' +
+    '*No. Tiket* : #{id}\n' +
+    '*Pelanggan* : {customerName}\n' +
+    '*Alamat*    : {address}\n' +
+    '*Teknisi*   : {technician}\n' +
+    '*Tindakan*  : {report}{notes}{link}{media}',
+};
+
+function replaceSmartPreviewField(
+  text: string,
+  token: string,
+  value: string,
+  standaloneLabel: string
+): string {
+  const escaped = token.replace(/[{}]/g, '\\$&');
+  return text
+    .split('\n')
+    .flatMap((line) => {
+      if (!new RegExp(escaped).test(line)) return [line];
+      if (line.trim() === token) {
+        return value ? [`${standaloneLabel}: ${value}`] : [];
+      }
+      const beforeToken = line.slice(0, line.indexOf(token));
+      if (/:\s*$/.test(beforeToken)) {
+        return [line.replace(new RegExp(escaped, 'g'), value || '-')];
+      }
+      const replacement = value ? `\n${standaloneLabel}: ${value}` : '';
+      return [line.replace(new RegExp(escaped, 'g'), replacement)];
+    })
+    .join('\n');
+}
+
 function formatTemplatePreview(
   template: string,
   type: PreviewType,
@@ -3142,22 +3240,33 @@ function formatTemplatePreview(
   }
 ): string {
   if (!template) return '';
-  const typeLabel = type === 'maintenance' ? 'Maintenance' : type === 'dismantle' ? 'Dismantle / Pelepasan' : 'Pemasangan Baru';
+  const typeLabel =
+    type === 'maintenance'
+      ? 'Maintenance'
+      : type === 'dismantle'
+        ? 'Dismantle / Pelepasan'
+        : 'Pemasangan Baru';
   const detailLabel = type === 'maintenance' || type === 'dismantle' ? t.issue : t.package;
-  const locationMsg = t.locationUrl ? `\nLokasi: ${t.locationUrl}` : '';
-  return template
-    .replace(/{type}/g, typeLabel)
-    .replace(/{id}/g, String(t.id))
-    .replace(/{customerName}/g, t.customerName)
-    .replace(/{address}/g, t.address)
-    .replace(/{detail}/g, detailLabel)
-    .replace(/{location}/g, locationMsg)
-    .replace(/{report}/g, t.report)
-    .replace(/{notes}/g, t.technicianNotes)
-    .replace(/{phone}/g, t.phone)
-    .replace(/{technician}/g, t.technicianName)
-    .replace(/{media}/g, '')
-    .replace(/{link}/g, `\nLink Tiket: ${t.link}`);
+
+  let rendered = template
+    .replace(/\{type\}/g, typeLabel)
+    .replace(/\{id\}/g, String(t.id))
+    .replace(/\{customerName\}/g, t.customerName)
+    .replace(/\{address\}/g, t.address)
+    .replace(/\{phone\}/g, t.phone)
+    .replace(/\{detail\}/g, detailLabel)
+    .replace(/\{report\}/g, t.report);
+
+  rendered = replaceSmartPreviewField(rendered, '{technician}', t.technicianName, '*Teknisi*   ');
+  rendered = replaceSmartPreviewField(rendered, '{location}', t.locationUrl, '*Lokasi*    ');
+  rendered = replaceSmartPreviewField(rendered, '{notes}', t.technicianNotes, '*Catatan*   ');
+  rendered = replaceSmartPreviewField(rendered, '{media}', '', '*Lampiran*  ');
+  rendered = replaceSmartPreviewField(rendered, '{link}', t.link, '*Link Tiket*');
+
+  return rendered
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
 
 function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
@@ -3386,9 +3495,9 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
     issue: 'Internet terputus sejak pagi',
     report: 'Pemasangan selesai, koneksi normal.',
     technicianNotes: 'Gunakan kabel baru.',
-    locationUrl: 'https://maps.google.com/?q=-6.200000,106.816666',
+    locationUrl: typeof window !== 'undefined' ? `${window.location.origin}/s/a8Kp2x` : 'https://maps.google.com/?q=-6.20,106.81',
     technicianName: 'Andi Technician',
-    link: typeof window !== 'undefined' ? `${window.location.origin}/?ticketId=1024` : '',
+    link: typeof window !== 'undefined' ? `${window.location.origin}/t/1024` : '',
   });
 
   return (
@@ -3671,35 +3780,50 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
               />
             </div>
 
-            <div className="pt-2 flex items-center gap-4">
+            <div className="pt-2 flex flex-wrap items-center gap-3">
               <Button type="submit" disabled={saving}>
                 {saving ? <><Loader2 className="w-4 h-4 animate-spin" /> Menyimpan...</> : 'Simpan Pengaturan'}
               </Button>
-              {saveMsg && <span className={`text-sm ${saveMsg.includes('berhasil') ? 'text-green-600' : 'text-red-600'}`}>{saveMsg}</span>}
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  setForm((prev) => ({
+                    ...prev,
+                    ...PROFESSIONAL_TEMPLATES,
+                  }));
+                  setSaveMsg('Template profesional dimuat — klik Simpan Pengaturan untuk menerapkan.');
+                }}
+              >
+                Terapkan Template Profesional
+              </Button>
+              {saveMsg && <span className={`text-sm ${saveMsg.includes('Error') ? 'text-red-600' : 'text-green-600'}`}>{saveMsg}</span>}
             </div>
 
             <div className="text-xs text-gray-400 space-y-1 pt-2 border-t border-gray-100">
               <p className="font-medium text-gray-500">Variabel template yang tersedia:</p>
               <p>
                 <code className="bg-gray-100 px-1 rounded">{'{id}'}</code> ID Tiket &nbsp;
-                <code className="bg-gray-100 px-1 rounded">{'{customerName}'}</code> Nama Pelanggan &nbsp;
+                <code className="bg-gray-100 px-1 rounded">{'{type}'}</code> Jenis Tiket &nbsp;
+                <code className="bg-gray-100 px-1 rounded">{'{customerName}'}</code> Pelanggan &nbsp;
+                <code className="bg-gray-100 px-1 rounded">{'{phone}'}</code> Kontak &nbsp;
                 <code className="bg-gray-100 px-1 rounded">{'{address}'}</code> Alamat
               </p>
               <p>
-                <code className="bg-gray-100 px-1 rounded">{'{detail}'}</code> Detail (Paket/Kendala/Alasan) &nbsp;
-                <code className="bg-blue-50 text-blue-700 px-1 rounded border border-blue-200">{'{technician}'}</code> Teknisi yang mengerjakan &nbsp;
-                <code className="bg-blue-50 text-blue-700 px-1 rounded border border-blue-200">{'{location}'}</code> Link Lokasi Google Maps
+                <code className="bg-gray-100 px-1 rounded">{'{detail}'}</code> Paket/Kendala/Alasan &nbsp;
+                <code className="bg-blue-50 text-blue-700 px-1 rounded border border-blue-200">{'{technician}'}</code> Teknisi &nbsp;
+                <code className="bg-blue-50 text-blue-700 px-1 rounded border border-blue-200">{'{location}'}</code> Link Lokasi (otomatis diperpendek)
               </p>
               <p>
                 <code className="bg-gray-100 px-1 rounded">{'{report}'}</code> Laporan Teknisi &nbsp;
-                <code className="bg-gray-100 px-1 rounded">{'{notes}'}</code> Catatan Teknisi &nbsp;
-                <code className="bg-gray-100 px-1 rounded">{'{link}'}</code> Link Tiket
+                <code className="bg-gray-100 px-1 rounded">{'{notes}'}</code> Catatan &nbsp;
+                <code className="bg-gray-100 px-1 rounded">{'{media}'}</code> Lampiran &nbsp;
+                <code className="bg-gray-100 px-1 rounded">{'{link}'}</code> Short Link Tiket
               </p>
-              <p className="text-amber-500 flex items-center gap-1 pt-1">
-                <span>⚠</span>
+              <p className="text-blue-600 flex items-center gap-1 pt-1">
+                <span>📎</span>
                 <span>
-                  <code className="bg-amber-50 border border-amber-200 px-1 rounded">{'{technician}'}</code> dan{' '}
-                  <code className="bg-amber-50 border border-amber-200 px-1 rounded">{'{location}'}</code> otomatis kosong jika data belum diisi pada tiket.
+                  Jika tiket memiliki file pendukung (gambar, video, PDF, dokumen, ZIP, dll.), file otomatis dikirim ke grup WA dengan notifikasi sebagai caption.
                 </span>
               </p>
             </div>
