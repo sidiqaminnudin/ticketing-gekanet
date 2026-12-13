@@ -47,6 +47,18 @@ function splitIds(raw: string | null | undefined): string[] {
     .filter(Boolean);
 }
 
+function getRequestOrigin(req: AuthRequest): string | undefined {
+  const headerOrigin = req.headers.origin;
+  if (typeof headerOrigin === "string" && headerOrigin) {
+    return headerOrigin;
+  }
+  const host = req.get("host");
+  if (host) {
+    return `${req.protocol}://${host}`;
+  }
+  return undefined;
+}
+
 async function resolveShortUrl(url: string): Promise<string> {
   if (!url) return url;
   const isShortened =
@@ -333,7 +345,9 @@ router.post(
       );
 
       // WhatsApp notification (fire-and-forget)
-      sendNewTicketNotification(ticket, ids).catch(console.error);
+      sendNewTicketNotification(ticket, ids, {
+        origin: getRequestOrigin(req),
+      }).catch(console.error);
 
       res.status(201).json({ status: "success", data: mapTicket(ticket) });
     } catch (err) {
@@ -484,7 +498,8 @@ router.patch(
       if (req.body.status === "completed" || b.status === "completed") {
         sendTicketClosedNotification(
           updatedTicket,
-          updatedTicket.assigned_technician_ids
+          updatedTicket.assigned_technician_ids,
+          { origin: getRequestOrigin(req) }
         ).catch(console.error);
       }
 
@@ -611,7 +626,8 @@ router.put(
       if (req.body.status === "completed") {
         sendTicketClosedNotification(
           updatedTicket,
-          updatedTicket.assigned_technician_ids
+          updatedTicket.assigned_technician_ids,
+          { origin: getRequestOrigin(req) }
         ).catch(console.error);
       }
 
@@ -696,7 +712,10 @@ router.post(
       }
 
       const techIds = splitIds(ticket.assigned_technician_ids);
-      sendNewTicketNotification(ticket, techIds).catch(console.error);
+      sendNewTicketNotification(ticket, techIds, {
+        origin: getRequestOrigin(req),
+        isReminder: true,
+      }).catch(console.error);
 
       await db.logs.add(
         "TICKET_RESEND_NOTIF",
