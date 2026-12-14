@@ -314,6 +314,22 @@ function seedDefaults(db) {
     ["media_retention_days",  String(defaults.mediaRetentionDays),"Number of days to retain uploaded media files"],
   ];
   for (const row of rows) insertSetting.run(...row);
+
+  // 4. Upgrade unbadged professional template headers to include distinct color + bracket badges
+  const headerUpgrades = [
+    ["template_installation", "*TIKET PEMASANGAN #{id}*", "🟦 *[PASANG BARU] #{id}*"],
+    ["template_maintenance",  "*TIKET MAINTENANCE #{id}*", "🟥 *[MAINTENANCE] #{id}*"],
+    ["template_dismantle",    "*TIKET DISMANTLE #{id}*",   "🟨 *[DISMANTLE] #{id}*"],
+    ["template_closed",       "*TIKET SELESAI #{id}*",     "🟩 *[TIKET DITUTUP] #{id}*"],
+  ];
+  const getSettingStmt = db.prepare("SELECT value FROM settings WHERE key = ?");
+  const updateSettingStmt = db.prepare("UPDATE settings SET value = ? WHERE key = ?");
+  for (const [key, oldHeader, newHeader] of headerUpgrades) {
+    const existing = getSettingStmt.get(key);
+    if (existing && typeof existing.value === "string" && existing.value.startsWith(oldHeader)) {
+      updateSettingStmt.run(newHeader + existing.value.slice(oldHeader.length), key);
+    }
+  }
 }
 
 // ─── Core query helpers ───────────────────────────────────────────────────────
@@ -859,7 +875,7 @@ function getDefaultSettings() {
   return {
     whatsappGroup: "",
     templateInstallation:
-      "*TIKET PEMASANGAN #{id}*\n" +
+      "🟦 *[PASANG BARU] #{id}*\n" +
       "────────────────────\n\n" +
       "*Detail Pelanggan:*\n" +
       "• *Nama:* {customerName}\n" +
@@ -873,7 +889,7 @@ function getDefaultSettings() {
       "*Tautan Tiket:*\n" +
       "{link}",
     templateMaintenance:
-      "*TIKET MAINTENANCE #{id}*\n" +
+      "🟥 *[MAINTENANCE] #{id}*\n" +
       "────────────────────\n\n" +
       "*Detail Pelanggan:*\n" +
       "• *Nama:* {customerName}\n" +
@@ -887,7 +903,7 @@ function getDefaultSettings() {
       "*Tautan Tiket:*\n" +
       "{link}",
     templateDismantle:
-      "*TIKET DISMANTLE #{id}*\n" +
+      "🟨 *[DISMANTLE] #{id}*\n" +
       "────────────────────\n\n" +
       "*Detail Pelanggan:*\n" +
       "• *Nama:* {customerName}\n" +
@@ -901,7 +917,7 @@ function getDefaultSettings() {
       "*Tautan Tiket:*\n" +
       "{link}",
     templateClosed:
-      "*TIKET SELESAI #{id}*\n" +
+      "🟩 *[TIKET DITUTUP] #{id}*\n" +
       "────────────────────\n\n" +
       "*Detail Pelanggan:*\n" +
       "• *Nama:* {customerName}\n" +

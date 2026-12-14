@@ -3240,7 +3240,7 @@ type PreviewType = 'installation' | 'maintenance' | 'dismantle' | 'closed';
 
 const PROFESSIONAL_TEMPLATES = {
   templateInstallation:
-    '*TIKET PEMASANGAN #{id}*\n' +
+    '🟦 *[PASANG BARU] #{id}*\n' +
     '────────────────────\n\n' +
     '*Detail Pelanggan:*\n' +
     '• *Nama:* {customerName}\n' +
@@ -3254,7 +3254,7 @@ const PROFESSIONAL_TEMPLATES = {
     '*Tautan Tiket:*\n' +
     '{link}',
   templateMaintenance:
-    '*TIKET MAINTENANCE #{id}*\n' +
+    '🟥 *[MAINTENANCE] #{id}*\n' +
     '────────────────────\n\n' +
     '*Detail Pelanggan:*\n' +
     '• *Nama:* {customerName}\n' +
@@ -3268,7 +3268,7 @@ const PROFESSIONAL_TEMPLATES = {
     '*Tautan Tiket:*\n' +
     '{link}',
   templateDismantle:
-    '*TIKET DISMANTLE #{id}*\n' +
+    '🟨 *[DISMANTLE] #{id}*\n' +
     '────────────────────\n\n' +
     '*Detail Pelanggan:*\n' +
     '• *Nama:* {customerName}\n' +
@@ -3282,7 +3282,7 @@ const PROFESSIONAL_TEMPLATES = {
     '*Tautan Tiket:*\n' +
     '{link}',
   templateClosed:
-    '*TIKET SELESAI #{id}*\n' +
+    '🟩 *[TIKET DITUTUP] #{id}*\n' +
     '────────────────────\n\n' +
     '*Detail Pelanggan:*\n' +
     '• *Nama:* {customerName}\n' +
