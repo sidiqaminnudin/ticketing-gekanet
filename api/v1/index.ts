@@ -15,6 +15,8 @@ import ticketsRouter  from "./routes/tickets.js";
 import usersRouter    from "./routes/users.js";
 import logsRouter     from "./routes/logs.js";
 import settingsRouter from "./routes/settings.js";
+import billingSourcesRouter from "./routes/billing-sources.js";
+import customersRouter from "./routes/customers.js";
 
 const router = Router();
 
@@ -33,6 +35,8 @@ router.use("/tickets",  ticketsRouter);
 router.use("/users",    usersRouter);
 router.use("/logs",     logsRouter);
 router.use("/settings", settingsRouter);
+router.use("/billing-sources", billingSourcesRouter);
+router.use("/customers", customersRouter);
 
 // ─── 404 fallback for /api/v1/* ───────────────────────────────────────────────
 router.use((_req: Request, res: Response) => {

@@ -112,6 +112,8 @@ function mapTicket(row: any): any {
     type: row.type,
     status: row.status,
     customerName: typeof rawCustomerName === "string" ? rawCustomerName.toUpperCase() : "",
+    customerId: row.customer_id ?? row.customerId ?? null,
+    billingTag: row.billing_tag ?? row.billingTag ?? null,
     address: typeof rawAddress === "string" ? rawAddress.toUpperCase() : "",
     phone: row.phone ?? "",
     issue: typeof rawIssue === "string" ? rawIssue.toUpperCase() : undefined,
@@ -139,7 +141,7 @@ function mapTicket(row: any): any {
 // ─── Full column list ─────────────────────────────────────────────────────────
 const TICKET_COLS = `
   t.id, t.external_id, t.type, t.status,
-  t.customer_name, t.address, t.phone,
+  t.customer_name, t.customer_id, t.billing_tag, t.address, t.phone,
   t.package_name, t.issue, t.report,
   t.location_url, t.notes, t.technician_notes,
   t.attachment_url, t.attachment_name,
@@ -147,6 +149,41 @@ const TICKET_COLS = `
   t.billing_entered, t.completed_at,
   t.created_by, t.created_at, t.updated_at
 `.trim();
+
+/** Normalisasi tag billing: trim + uppercase, kosong → null. */
+function normalizeBillingTag(val: unknown): string | null {
+  if (val === undefined || val === null) return null;
+  const tag = String(val).trim().toUpperCase();
+  return tag || null;
+}
+
+/**
+ * Bila customer_id diberikan, verifikasi pelanggan ada dan lengkapi field
+ * snapshot yang kosong (nama/alamat/telepon/tag) dari data customers.
+ * Mengembalikan { customer } atau { error } (→ 400 di pemanggil).
+ */
+async function resolveCustomerSnapshot(
+  customerId: unknown,
+  fields: { customer_name?: unknown; address?: unknown; phone?: unknown; billing_tag?: unknown }
+): Promise<{ customer: any | null; error?: string }> {
+  if (customerId === undefined || customerId === null || customerId === "") {
+    return { customer: null };
+  }
+  const rows = await db.query(
+    `SELECT c.id, c.name, c.address, c.phone, bs.tag AS billing_tag
+     FROM customers c
+     JOIN billing_sources bs ON bs.id = c.billing_source_id
+     WHERE c.id = ?`,
+    [customerId]
+  );
+  if (!rows.length) return { customer: null, error: `Customer ${customerId} not found.` };
+  const c = rows[0];
+  if (!fields.customer_name) fields.customer_name = c.name;
+  if (!fields.address) fields.address = c.address;
+  if (!fields.phone) fields.phone = c.phone;
+  if (!fields.billing_tag) fields.billing_tag = c.billing_tag;
+  return { customer: c };
+}
 
 // ─── GET /api/v1/tickets ──────────────────────────────────────────────────────
 router.get(
@@ -285,9 +322,11 @@ router.post(
     const b = req.body ?? {};
 
     const type = b.type;
-    const customer_name = toUpperText(b.customer_name ?? b.customerName);
-    const address = toUpperText(b.address);
-    const phone = b.phone;
+    let customer_name = toUpperText(b.customer_name ?? b.customerName);
+    let address = toUpperText(b.address);
+    let phone = b.phone;
+    const customer_id = b.customer_id ?? b.customerId ?? null;
+    let billing_tag = normalizeBillingTag(b.billing_tag ?? b.billingTag);
     const package_name = b.package_name ?? b.package;
     const issue = toUpperText(b.issue);
     let location_url = b.location_url ?? b.locationUrl;
@@ -299,8 +338,8 @@ router.post(
       b.assigned_technician_ids ?? b.assignedTechnicianIds ?? [];
     const created_by = b.created_by ?? b.createdBy;
 
-    if (!type || !customer_name || !address) {
-      fail(res, 400, "type, customer_name, and address are required.");
+    if (!type) {
+      fail(res, 400, "type is required.");
       return;
     }
 
@@ -311,6 +350,23 @@ router.post(
     }
 
     try {
+      // Lengkapi snapshot dari pelanggan billing bila customer_id diberikan
+      const snapshot = { customer_name, address, phone, billing_tag };
+      const { error: custError } = await resolveCustomerSnapshot(customer_id, snapshot);
+      if (custError) {
+        fail(res, 400, custError);
+        return;
+      }
+      customer_name = toUpperText(snapshot.customer_name);
+      address = toUpperText(snapshot.address);
+      phone = snapshot.phone;
+      billing_tag = normalizeBillingTag(snapshot.billing_tag);
+
+      if (!customer_name || !address) {
+        fail(res, 400, "customer_name and address are required (or provide customer_id).");
+        return;
+      }
+
       if (location_url) {
         location_url = await resolveShortUrl(location_url);
       }
@@ -318,12 +374,14 @@ router.post(
       const now = new Date().toISOString();
       const insertRows = await db.query(
         `INSERT INTO tickets
-           (created_at, updated_at, type, status, customer_name, address, phone,
+           (created_at, updated_at, type, status, customer_name, customer_id,
+            billing_tag, address, phone,
             package_name, issue, location_url, notes, technician_notes,
             attachment_url, attachment_name, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING
-           id, external_id, type, status, customer_name, address, phone,
+           id, external_id, type, status, customer_name, customer_id, billing_tag,
+           address, phone,
            package_name, issue, location_url, notes, technician_notes,
            attachment_url, attachment_name,
            report_attachment_url, report_attachment_name,
@@ -335,6 +393,8 @@ router.post(
           type,
           "open",
           customer_name,
+          customer_id === "" ? null : customer_id,
+          billing_tag,
           address,
           phone ?? "",
           package_name || null,
@@ -416,6 +476,8 @@ router.patch(
       report_attachment_name: b.report_attachment_name ?? b.reportAttachmentName,
       billing_entered: b.billing_entered ?? b.billingEntered,
       completed_at: b.completed_at ?? b.completedAt,
+      customer_id: b.customer_id ?? b.customerId,
+      billing_tag: b.billing_tag ?? b.billingTag,
       assigned_technician_ids:
         b.assigned_technician_ids ?? b.assignedTechnicianIds,
     };
@@ -438,7 +500,41 @@ router.patch(
       "report_attachment_name",
       "billing_entered",
       "completed_at",
+      "customer_id",
+      "billing_tag",
     ];
+
+    // customer_id baru: verifikasi + lengkapi snapshot kosong dari pelanggan
+    if (bodyNorm.customer_id) {
+      const snapshot = {
+        customer_name: bodyNorm.customer_name,
+        address: bodyNorm.address,
+        phone: bodyNorm.phone,
+        billing_tag: bodyNorm.billing_tag,
+      };
+      try {
+        const { error: custError } = await resolveCustomerSnapshot(bodyNorm.customer_id, snapshot);
+        if (custError) {
+          fail(res, 400, custError);
+          return;
+        }
+      } catch (err) {
+        console.error("[API] PATCH /tickets/:id customer lookup error:", err);
+        fail(res, 500, "Failed to update ticket.");
+        return;
+      }
+      if (bodyNorm.customer_name === undefined && snapshot.customer_name)
+        bodyNorm.customer_name = toUpperText(snapshot.customer_name);
+      if (bodyNorm.address === undefined && snapshot.address)
+        bodyNorm.address = toUpperText(snapshot.address);
+      if (bodyNorm.phone === undefined && snapshot.phone)
+        bodyNorm.phone = snapshot.phone;
+      if (!bodyNorm.billing_tag && snapshot.billing_tag)
+        bodyNorm.billing_tag = snapshot.billing_tag;
+    }
+    if (bodyNorm.customer_id === "") bodyNorm.customer_id = null;
+    if (bodyNorm.billing_tag !== undefined)
+      bodyNorm.billing_tag = normalizeBillingTag(bodyNorm.billing_tag);
 
     const setClauses: string[] = [];
     const params: unknown[] = [];
@@ -587,7 +683,49 @@ router.put(
       "report_attachment_name",
       "billing_entered",
       "completed_at",
+      "customer_id",
+      "billing_tag",
     ];
+
+    if (req.body.customer_id === undefined && req.body.customerId !== undefined) {
+      req.body.customer_id = req.body.customerId;
+    }
+    if (req.body.billing_tag === undefined && req.body.billingTag !== undefined) {
+      req.body.billing_tag = req.body.billingTag;
+    }
+    if (req.body.customer_id === "") req.body.customer_id = null;
+    if (req.body.billing_tag !== undefined) {
+      req.body.billing_tag = normalizeBillingTag(req.body.billing_tag);
+    }
+
+    // customer_id baru: verifikasi + lengkapi snapshot kosong dari pelanggan
+    if (req.body.customer_id) {
+      const snapshot = {
+        customer_name: req.body.customer_name,
+        address: req.body.address,
+        phone: req.body.phone,
+        billing_tag: req.body.billing_tag,
+      };
+      try {
+        const { error: custError } = await resolveCustomerSnapshot(req.body.customer_id, snapshot);
+        if (custError) {
+          fail(res, 400, custError);
+          return;
+        }
+      } catch (err) {
+        console.error("[API] PUT /tickets/:id customer lookup error:", err);
+        fail(res, 500, "Failed to update ticket.");
+        return;
+      }
+      if (req.body.customer_name === undefined && snapshot.customer_name)
+        req.body.customer_name = snapshot.customer_name;
+      if (req.body.address === undefined && snapshot.address)
+        req.body.address = snapshot.address;
+      if (req.body.phone === undefined && snapshot.phone)
+        req.body.phone = snapshot.phone;
+      if (!req.body.billing_tag && snapshot.billing_tag)
+        req.body.billing_tag = normalizeBillingTag(snapshot.billing_tag);
+    }
 
     const setClauses: string[] = [];
     const params: unknown[] = [];

@@ -17,6 +17,8 @@ export interface Ticket {
   type: TicketType;
   status: TicketStatus;
   customerName: string;
+  customerId?: number | string | null; // FK ke customers (hasil sinkron eBilling)
+  billingTag?: string | null;          // Tag billing opsional, mis. GEKA / GECONNECT
   address: string;
   phone: string;
   issue?: string; // for maintenance
@@ -43,4 +45,58 @@ export interface AppSettings {
   templateDismantle?: string;
   templateClosed?: string;
   mediaRetentionDays?: number;
+}
+
+/** Pelanggan hasil sinkron eBilling (autocomplete form tiket) */
+export interface Customer {
+  id: number;
+  customerCode?: string | null;
+  name: string;
+  phone?: string | null;
+  phone2?: string | null;
+  address?: string | null;
+  packageName?: string | null;
+  subscriptionStatus?: string | null; // On / Off
+  routerName?: string | null;
+  locationName?: string | null;
+  coordinates?: string | null;
+  billingTag?: string | null;
+  syncedAt?: string | null;
+}
+
+export interface CustomerHistory {
+  customer: Customer;
+  totalTickets: number;
+  byType: { maintenance: number; installation: number; dismantle: number };
+  last30Days: number;
+  last90Days: number;
+  activeTickets: number;
+  lastTicketAt?: string | null;
+  recentTickets: Array<{
+    id: string;
+    externalId?: number;
+    type: TicketType;
+    status: TicketStatus;
+    issue?: string | null;
+    package?: string | null;
+    billingTag?: string | null;
+    createdAt: string;
+    completedAt?: string | null;
+  }>;
+}
+
+/** Sumber billing eBilling (Pengaturan → Billing); password tidak pernah dikirim API */
+export interface BillingSource {
+  id: number;
+  tag: string;
+  account: string;
+  username: string;
+  isActive: boolean;
+  customerCount?: number | null;
+  lastCheckedAt?: string | null;
+  lastSyncedAt?: string | null;
+  lastSyncStatus?: string | null; // ok / skipped / error
+  lastSyncMessage?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }

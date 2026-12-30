@@ -52,7 +52,7 @@ import * as XLSX from 'xlsx';
 import { cn } from './lib/utils';
 import api from './lib/api';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings } from './types';
+import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings, Customer, CustomerHistory, BillingSource } from './types';
 
 // --- Components ---
 
@@ -142,6 +142,381 @@ const Badge = ({ children, variant = 'default', className }: { children: React.R
   };
   return <span className={cn('px-2 py-0.5 rounded-full text-xs font-semibold uppercase tracking-wider', variants[variant], className)}>{children}</span>;
 };
+
+// --- Integrasi eBilling: autocomplete pelanggan, tag billing, riwayat ---
+
+function CustomerAutocomplete({ value, onChangeText, onSelect, required }: {
+  value: string;
+  onChangeText: (name: string) => void;
+  onSelect: (customer: Customer) => void;
+  required?: boolean;
+}) {
+  const [suggestions, setSuggestions] = useState<Customer[]>([]);
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const seqRef = useRef(0);
+
+  const handleChange = (text: string) => {
+    onChangeText(text);
+    if (timerRef.current) clearTimeout(timerRef.current);
+    if (text.trim().length < 2) {
+      setSuggestions([]);
+      setOpen(false);
+      return;
+    }
+    timerRef.current = setTimeout(async () => {
+      const seq = ++seqRef.current;
+      setLoading(true);
+      try {
+        const res = await api.get<{ status: string; data: Customer[] }>('/customers/search', {
+          params: { q: text.trim(), limit: 10 },
+        });
+        if (seq !== seqRef.current) return;
+        setSuggestions(res.data.data ?? []);
+        setOpen(true);
+      } catch {
+        if (seq === seqRef.current) { setSuggestions([]); setOpen(false); }
+      } finally {
+        if (seq === seqRef.current) setLoading(false);
+      }
+    }, 300);
+  };
+
+  return (
+    <div className="relative">
+      <Input
+        required={required}
+        className="uppercase"
+        value={value}
+        onChange={e => handleChange(e.target.value)}
+        onFocus={() => { if (suggestions.length > 0) setOpen(true); }}
+        onBlur={() => setTimeout(() => setOpen(false), 150)}
+        placeholder="Ketik nama / telepon / ID pelanggan..."
+        autoComplete="off"
+      />
+      {loading && <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 animate-spin text-gray-400" />}
+      {open && suggestions.length > 0 && (
+        <div className="absolute z-50 mt-1 w-full max-h-72 overflow-y-auto bg-white rounded-xl border border-gray-200 shadow-xl">
+          {suggestions.map(c => (
+            <button
+              key={c.id}
+              type="button"
+              className="w-full text-left px-3 py-2 hover:bg-blue-50 transition-colors border-b border-gray-50 last:border-0"
+              onMouseDown={e => { e.preventDefault(); onSelect(c); setOpen(false); setSuggestions([]); }}
+            >
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-semibold text-sm text-gray-900">{c.name}</span>
+                {c.billingTag && <Badge variant="info" className="text-[10px] px-1.5 py-0">{c.billingTag}</Badge>}
+                <Badge variant={c.subscriptionStatus === 'On' ? 'success' : 'danger'} className="text-[10px] px-1.5 py-0">
+                  {c.subscriptionStatus || '-'}
+                </Badge>
+              </div>
+              <p className="text-[11px] text-gray-500 mt-0.5 truncate">
+                {[c.customerCode, c.packageName, c.phone, c.address].filter(Boolean).join(' • ')}
+              </p>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BillingTagSelect({ value, onChange, tags }: {
+  value: string;
+  onChange: (tag: string) => void;
+  tags: string[];
+}) {
+  const options = value && !tags.includes(value) ? [value, ...tags] : tags;
+  return (
+    <Select value={value} onChange={e => onChange(e.target.value)}>
+      <option value="">— Tanpa tag —</option>
+      {options.map(t => <option key={t} value={t}>{t}</option>)}
+    </Select>
+  );
+}
+
+function CustomerHistoryPanel({ customerId }: { customerId: number | string }) {
+  const [history, setHistory] = useState<CustomerHistory | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    api.get<{ status: string; data: CustomerHistory }>(`/customers/${customerId}/history`)
+      .then(res => { if (!cancelled) setHistory(res.data.data); })
+      .catch(() => { if (!cancelled) setError('Gagal memuat riwayat pelanggan.'); })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [customerId]);
+
+  if (loading) {
+    return (
+      <div className="p-4 bg-gray-50 rounded-xl border border-gray-100 flex items-center gap-2 text-sm text-gray-500">
+        <Loader2 className="w-4 h-4 animate-spin" /> Memuat riwayat pelanggan...
+      </div>
+    );
+  }
+  if (error || !history) {
+    return <div className="p-4 bg-gray-50 rounded-xl border border-gray-100 text-sm text-gray-500">{error || 'Riwayat tidak tersedia.'}</div>;
+  }
+  const c = history.customer;
+  return (
+    <div className="p-4 bg-blue-50/60 rounded-xl border border-blue-100 space-y-3">
+      <div className="flex items-center gap-2 flex-wrap">
+        <p className="text-xs text-blue-600 uppercase font-bold">Riwayat Pelanggan</p>
+        {c.billingTag && <Badge variant="info" className="text-[10px] px-1.5 py-0">{c.billingTag}</Badge>}
+        <Badge variant={c.subscriptionStatus === 'On' ? 'success' : 'danger'} className="text-[10px] px-1.5 py-0">
+          {c.subscriptionStatus || '-'}
+        </Badge>
+        {c.packageName && <span className="text-xs text-gray-600">{c.packageName}</span>}
+      </div>
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="bg-white rounded-lg p-2 border border-blue-100">
+          <p className="text-lg font-bold text-gray-900">{history.totalTickets}</p>
+          <p className="text-[10px] text-gray-500 uppercase font-bold">Total Tiket</p>
+        </div>
+        <div className="bg-white rounded-lg p-2 border border-blue-100">
+          <p className="text-lg font-bold text-gray-900">{history.byType.maintenance}</p>
+          <p className="text-[10px] text-gray-500 uppercase font-bold">Perbaikan</p>
+        </div>
+        <div className="bg-white rounded-lg p-2 border border-blue-100">
+          <p className="text-lg font-bold text-gray-900">{history.last90Days}</p>
+          <p className="text-[10px] text-gray-500 uppercase font-bold">90 Hari</p>
+        </div>
+      </div>
+      <p className="text-xs text-gray-600">
+        Aktif: {history.activeTickets} • 30 hari terakhir: {history.last30Days}
+        {history.lastTicketAt && <> • Terakhir: {format(parseISO(history.lastTicketAt), 'd MMM yyyy')}</>}
+      </p>
+      {history.recentTickets.length > 0 && (
+        <div className="space-y-1">
+          {history.recentTickets.slice(0, 5).map(t => (
+            <div key={t.id} className="flex items-center justify-between gap-2 text-xs bg-white rounded-lg px-2 py-1.5 border border-blue-100">
+              <span className="truncate text-gray-700">
+                #{t.externalId ?? t.id} • {t.type === 'maintenance' ? (t.issue || 'Maintenance') : t.type}
+              </span>
+              <span className="shrink-0 text-gray-500">{format(parseISO(t.createdAt), 'd MMM yyyy')} • {t.status}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function BillingSettingsSection() {
+  const [sources, setSources] = useState<BillingSource[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [msg, setMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [editing, setEditing] = useState<BillingSource | null>(null);
+  const [form, setForm] = useState({ tag: '', account: '', username: '', password: '' });
+  const [saving, setSaving] = useState(false);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await api.get<{ status: string; data: BillingSource[] }>('/billing-sources');
+      setSources(res.data.data ?? []);
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err?.response?.data?.message || 'Gagal memuat daftar billing.' });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const resetForm = () => {
+    setEditing(null);
+    setForm({ tag: '', account: '', username: '', password: '' });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    setMsg(null);
+    try {
+      if (editing) {
+        const payload: any = { tag: form.tag, account: form.account, username: form.username };
+        if (form.password) payload.password = form.password;
+        await api.patch(`/billing-sources/${editing.id}`, payload);
+        setMsg({ type: 'success', text: `Billing ${form.tag.toUpperCase()} diperbarui.` });
+      } else {
+        await api.post('/billing-sources', form);
+        setMsg({ type: 'success', text: `Billing ${form.tag.toUpperCase()} ditambahkan. Klik Sinkron untuk mengambil data pelanggan.` });
+      }
+      resetForm();
+      await load();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err?.response?.data?.message || 'Gagal menyimpan billing.' });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const runAction = async (source: BillingSource, action: 'test' | 'sync') => {
+    setBusyId(source.id);
+    setMsg(null);
+    try {
+      const res = await api.post(`/billing-sources/${source.id}/${action}`, action === 'sync' ? { force: true } : {});
+      const d = res.data?.data ?? {};
+      setMsg({
+        type: 'success',
+        text: action === 'test'
+          ? `Login ${source.tag} berhasil. Total pelanggan: ${d.total}.`
+          : `Sinkron ${source.tag}: ${d.message || d.status || 'selesai'}`,
+      });
+      await load();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err?.response?.data?.message || `Gagal ${action === 'test' ? 'uji login' : 'sinkron'} ${source.tag}.` });
+      await load();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleActive = async (source: BillingSource) => {
+    setBusyId(source.id);
+    try {
+      await api.patch(`/billing-sources/${source.id}`, { isActive: !source.isActive });
+      await load();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err?.response?.data?.message || 'Gagal mengubah status billing.' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const remove = async (source: BillingSource) => {
+    if (!confirm(`Hapus billing ${source.tag}?`)) return;
+    setBusyId(source.id);
+    try {
+      await api.delete(`/billing-sources/${source.id}`);
+      setMsg({ type: 'success', text: `Billing ${source.tag} dihapus.` });
+      await load();
+    } catch (err: any) {
+      setMsg({ type: 'error', text: err?.response?.data?.message || 'Gagal menghapus billing.' });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  return (
+    <Card>
+      <div className="p-6 border-b border-gray-100">
+        <h2 className="text-lg font-bold text-gray-900">Billing (eBilling)</h2>
+        <p className="text-sm text-gray-500 mt-1">
+          Sumber data pelanggan untuk autocomplete tiket. Sinkron otomatis dicek harian;
+          export hanya bila total pelanggan berubah.
+        </p>
+      </div>
+      <div className="p-6 space-y-6">
+        {msg && (
+          <div className={cn('p-3 rounded-xl text-sm border', msg.type === 'success'
+            ? 'bg-green-50 text-green-700 border-green-100'
+            : 'bg-red-50 text-red-700 border-red-100')}>
+            {msg.text}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="flex items-center gap-2 text-sm text-gray-500">
+            <Loader2 className="w-4 h-4 animate-spin" /> Memuat billing...
+          </div>
+        ) : sources.length === 0 ? (
+          <p className="text-sm text-gray-500">Belum ada billing terdaftar. Tambahkan lewat form di bawah.</p>
+        ) : (
+          <div className="space-y-3">
+            {sources.map(source => (
+              <div key={source.id} className="p-4 rounded-xl border border-gray-200 space-y-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <Badge variant="info">{source.tag}</Badge>
+                  <Badge variant={source.isActive ? 'success' : 'danger'}>
+                    {source.isActive ? 'Aktif' : 'Nonaktif'}
+                  </Badge>
+                  {source.lastSyncStatus && (
+                    <Badge variant={source.lastSyncStatus === 'ok' ? 'success' : source.lastSyncStatus === 'error' ? 'danger' : 'warning'}>
+                      {source.lastSyncStatus}
+                    </Badge>
+                  )}
+                  <span className="text-sm text-gray-600">
+                    Account {source.account} • User {source.username}
+                  </span>
+                </div>
+                <p className="text-xs text-gray-500">
+                  Pelanggan tersinkron: {source.customerCount ?? '-'}
+                  {source.lastSyncedAt && <> • Sinkron terakhir: {format(parseISO(source.lastSyncedAt), 'd MMM yyyy HH:mm')}</>}
+                  {source.lastCheckedAt && <> • Cek terakhir: {format(parseISO(source.lastCheckedAt), 'd MMM yyyy HH:mm')}</>}
+                </p>
+                {source.lastSyncMessage && <p className="text-xs text-gray-500">{source.lastSyncMessage}</p>}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button type="button" variant="outline" className="h-8 text-xs" disabled={busyId === source.id}
+                    onClick={() => runAction(source, 'test')}>
+                    {busyId === source.id ? <Loader2 className="w-3 h-3 animate-spin" /> : null} Uji Login
+                  </Button>
+                  <Button type="button" className="h-8 text-xs" disabled={busyId === source.id}
+                    onClick={() => runAction(source, 'sync')}>
+                    {busyId === source.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />} Sinkron Sekarang
+                  </Button>
+                  <Button type="button" variant="outline" className="h-8 text-xs" disabled={busyId === source.id}
+                    onClick={() => { setEditing(source); setForm({ tag: source.tag, account: source.account, username: source.username, password: '' }); }}>
+                    Edit
+                  </Button>
+                  <Button type="button" variant="outline" className="h-8 text-xs" disabled={busyId === source.id}
+                    onClick={() => toggleActive(source)}>
+                    {source.isActive ? 'Nonaktifkan' : 'Aktifkan'}
+                  </Button>
+                  <Button type="button" variant="danger" className="h-8 text-xs" disabled={busyId === source.id}
+                    onClick={() => remove(source)}>
+                    Hapus
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form onSubmit={handleSave} className="space-y-4 border-t border-gray-100 pt-6">
+          <h3 className="font-bold text-gray-900">{editing ? `Edit Billing ${editing.tag}` : 'Tambah Billing'}</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Tag</label>
+              <Input required value={form.tag} onChange={e => setForm({ ...form, tag: e.target.value })} placeholder="GEKA / GECONNECT" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Account</label>
+              <Input required value={form.account} onChange={e => setForm({ ...form, account: e.target.value })} placeholder="Account eBilling" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Username</label>
+              <Input required value={form.username} onChange={e => setForm({ ...form, username: e.target.value })} placeholder="Username admin eBilling" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                Password{editing ? ' (kosongkan bila tidak berubah)' : ''}
+              </label>
+              <Input type="password" required={!editing} value={form.password}
+                onChange={e => setForm({ ...form, password: e.target.value })}
+                placeholder={editing ? '••••••••' : 'Password admin eBilling'} autoComplete="new-password" />
+            </div>
+          </div>
+          <div className="flex gap-3">
+            <Button type="submit" disabled={saving}>
+              {saving ? <><Loader2 className="w-4 h-4 animate-spin" /> Menyimpan...</> : editing ? 'Simpan Perubahan' : 'Tambah Billing'}
+            </Button>
+            {editing && (
+              <Button type="button" variant="outline" onClick={resetForm}>Batal Edit</Button>
+            )}
+          </div>
+        </form>
+      </div>
+    </Card>
+  );
+}
 
 // --- Main App ---
 
@@ -750,6 +1125,14 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
   const [isTechPickerOpen, setIsTechPickerOpen] = useState(false);
   const [filterType, setFilterType] = useState<'all' | TicketType>(showClosed ? 'installation' : 'maintenance');
   const [billingFilter, setBillingFilter] = useState<'all' | 'entered' | 'not_entered'>('all');
+  const [tagFilter, setTagFilter] = useState<string>('all');
+  const [billingTags, setBillingTags] = useState<string[]>([]);
+
+  useEffect(() => {
+    api.get<{ status: string; data: Array<{ tag: string; isActive: boolean }> }>('/billing-sources/tags')
+      .then(res => setBillingTags((res.data.data ?? []).map(t => t.tag)))
+      .catch(() => setBillingTags([]));
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<'list' | 'map'>('list');
   const [mapMode, setMapMode] = useState<'street' | 'satellite' | 'hybrid'>('hybrid');
@@ -770,6 +1153,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
   const [newTicket, setNewTicket] = useState({
     type: 'installation' as TicketType,
     customerName: '',
+    customerId: null as number | null,
+    billingTag: '',
     address: '',
     locationUrl: '',
     phone: '',
@@ -789,6 +1174,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     reportAttachmentUrl: '',
     reportAttachmentName: '',
     customerName: '',
+    customerId: null as number | null,
+    billingTag: '',
     phone: '',
     address: '',
     locationUrl: '',
@@ -803,6 +1190,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     type: 'installation' as TicketType,
     status: 'open' as TicketStatus,
     customerName: '',
+    customerId: null as number | null,
+    billingTag: '',
     address: '',
     locationUrl: '',
     phone: '',
@@ -861,6 +1250,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
       if (!showClosed || t.type !== 'installation' || billingFilter === 'all') return true;
       return billingFilter === 'entered' ? !!t.billingEntered : !t.billingEntered;
     })
+    .filter(t => tagFilter === 'all' ? true : (t.billingTag || '') === tagFilter)
     .filter(t =>
       t.customerName.toLowerCase().includes(searchQuery.toLowerCase()) ||
       t.address.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -882,6 +1272,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
       reportAttachmentUrl: selectedTicket.reportAttachmentUrl || '',
       reportAttachmentName: selectedTicket.reportAttachmentName || '',
       customerName: selectedTicket.customerName || '',
+      customerId: selectedTicket.customerId ? Number(selectedTicket.customerId) : null,
+      billingTag: selectedTicket.billingTag || '',
       phone: selectedTicket.phone || '',
       address: selectedTicket.address || '',
       locationUrl: selectedTicket.locationUrl || '',
@@ -907,8 +1299,10 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     try {
       // Duplicate check
       const isDuplicate = tickets.some(t =>
-        t.status !== 'completed' &&
-        t.customerName.toLowerCase() === newTicket.customerName.toLowerCase()
+        t.status !== 'completed' && (
+          (newTicket.customerId && t.customerId && Number(t.customerId) === newTicket.customerId) ||
+          (!newTicket.customerId && t.customerName.toLowerCase() === newTicket.customerName.toLowerCase())
+        )
       );
 
       if (isDuplicate) {
@@ -928,6 +1322,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
       setNewTicket({
         type: 'installation',
         customerName: '',
+        customerId: null,
+        billingTag: '',
         address: '',
         locationUrl: '',
         phone: '',
@@ -964,6 +1360,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     try {
       await api.patch(`/tickets/${selectedTicket.id}`, ticketModalMode === 'edit' ? {
         customerName: report.customerName.trim().toUpperCase(),
+        customerId: report.customerId,
+        billingTag: report.billingTag || null,
         phone: report.phone,
         address: report.address.trim().toUpperCase(),
         locationUrl: report.locationUrl,
@@ -993,6 +1391,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
         reportAttachmentUrl: '',
         reportAttachmentName: '',
         customerName: '',
+        customerId: null,
+        billingTag: '',
         phone: '',
         address: '',
         locationUrl: '',
@@ -1077,6 +1477,17 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
             <option value="dismantle">Dismantle</option>
           </Select>
 
+          {billingTags.length > 0 && (
+            <Select
+              className="w-auto"
+              value={tagFilter}
+              onChange={e => setTagFilter(e.target.value)}
+            >
+              <option value="all">Semua Tag</option>
+              {billingTags.map(t => <option key={t} value={t}>{t}</option>)}
+            </Select>
+          )}
+
           {showClosed && filterType === 'installation' && (
             <Select
               className="w-auto"
@@ -1157,6 +1568,9 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         <Badge variant={ticket.billingEntered ? 'success' : 'warning'} className="text-[10px] px-1.5 py-0">
                           {ticket.billingEntered ? 'Billing OK' : 'Belum Billing'}
                         </Badge>
+                      )}
+                      {ticket.billingTag && (
+                        <Badge variant="info" className="text-[10px] px-1.5 py-0">{ticket.billingTag}</Badge>
                       )}
                     </div>
 
@@ -1387,6 +1801,15 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <DetailItem icon={UserIcon} label="Pelanggan" value={selectedTicket.customerName} />
                   <DetailItem icon={Phone} label="Telepon" value={selectedTicket.phone} />
                   <DetailItem icon={MapPin} label="Alamat" value={selectedTicket.address} />
+                  {selectedTicket.billingTag && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-gray-500 uppercase font-bold">Tag Billing</span>
+                      <Badge variant="info">{selectedTicket.billingTag}</Badge>
+                    </div>
+                  )}
+                  {selectedTicket.customerId && (
+                    <CustomerHistoryPanel customerId={selectedTicket.customerId} />
+                  )}
                   {selectedTicket.locationUrl && (
                     <div className="flex items-start gap-3 p-3 bg-blue-50 rounded-xl border border-blue-100 group/loc">
                       <div className="w-8 h-8 rounded-lg bg-blue-100 flex items-center justify-center text-blue-600 shrink-0">
@@ -1630,7 +2053,28 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
-                    <Input required className="uppercase" value={newTicket.customerName} onChange={e => setNewTicket({ ...newTicket, customerName: e.target.value })} />
+                    <CustomerAutocomplete
+                      required
+                      value={newTicket.customerName}
+                      onChangeText={name => setNewTicket(prev => ({ ...prev, customerName: name, customerId: null }))}
+                      onSelect={c => setNewTicket(prev => ({
+                        ...prev,
+                        customerName: c.name,
+                        customerId: c.id,
+                        billingTag: c.billingTag || prev.billingTag,
+                        phone: c.phone || prev.phone,
+                        address: c.address || prev.address,
+                        package: prev.type === 'installation' && c.packageName ? c.packageName : prev.package,
+                      }))}
+                    />
+                    {newTicket.customerId && (
+                      <p className="text-[11px] text-green-600 mt-1">Terhubung ke data pelanggan billing.</p>
+                    )}
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Tag Billing (opsional)</label>
+                    <BillingTagSelect value={newTicket.billingTag} tags={billingTags}
+                      onChange={tag => setNewTicket({ ...newTicket, billingTag: tag })} />
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Telepon (WhatsApp)</label>
@@ -1932,7 +2376,27 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
-                      <Input required className="uppercase" value={editTicket.customerName} onChange={e => setEditTicket({ ...editTicket, customerName: e.target.value })} />
+                      <CustomerAutocomplete
+                        required
+                        value={editTicket.customerName}
+                        onChangeText={name => setEditTicket(prev => ({ ...prev, customerName: name, customerId: null }))}
+                        onSelect={c => setEditTicket(prev => ({
+                          ...prev,
+                          customerName: c.name,
+                          customerId: c.id,
+                          billingTag: c.billingTag || prev.billingTag,
+                          phone: c.phone || prev.phone,
+                          address: c.address || prev.address,
+                        }))}
+                      />
+                      {editTicket.customerId && (
+                        <p className="text-[11px] text-green-600 mt-1">Terhubung ke data pelanggan billing.</p>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-gray-700 mb-1">Tag Billing (opsional)</label>
+                      <BillingTagSelect value={editTicket.billingTag} tags={billingTags}
+                        onChange={tag => setEditTicket({ ...editTicket, billingTag: tag })} />
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1">Nomor Telepon</label>
@@ -2121,7 +2585,27 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Nama Pelanggan</label>
-                        <Input required className="uppercase" value={report.customerName} onChange={e => setReport({ ...report, customerName: e.target.value })} />
+                        <CustomerAutocomplete
+                          required
+                          value={report.customerName}
+                          onChangeText={name => setReport(prev => ({ ...prev, customerName: name, customerId: null }))}
+                          onSelect={c => setReport(prev => ({
+                            ...prev,
+                            customerName: c.name,
+                            customerId: c.id,
+                            billingTag: c.billingTag || prev.billingTag,
+                            phone: c.phone || prev.phone,
+                            address: c.address || prev.address,
+                          }))}
+                        />
+                        {report.customerId && (
+                          <p className="text-[11px] text-green-600 mt-1">Terhubung ke data pelanggan billing.</p>
+                        )}
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-gray-700 mb-1">Tag Billing (opsional)</label>
+                        <BillingTagSelect value={report.billingTag} tags={billingTags}
+                          onChange={tag => setReport({ ...report, billingTag: tag })} />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-gray-700 mb-1">Telepon</label>
@@ -3773,6 +4257,9 @@ function SettingsView({ settings, onRefresh, onSettingsSaved, user }: {
           </div>
         )}
       </AnimatePresence>
+
+      {/* ── Billing (eBilling) ──────────────────────────────────────────────── */}
+      {(user.role === 'superuser' || user.role === 'admin') && <BillingSettingsSection />}
 
       {/* ── WhatsApp Settings Form ──────────────────────────────────────────── */}
       {user.role === 'superuser' && (
