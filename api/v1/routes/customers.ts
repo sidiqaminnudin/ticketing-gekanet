@@ -6,6 +6,7 @@
  *
  * Endpoints (semua requireAuth):
  *   GET /api/v1/customers/search?q=<teks>&tag=<TAG>&limit=10
+ *   GET /api/v1/customers/problematic?days=30|90|365&tag=<TAG>&min=2&limit=50
  *   GET /api/v1/customers/:id/history
  *
  * Versi SQLite (node:sqlite): placeholder ?, pencarian case-insensitive
@@ -103,6 +104,94 @@ router.get("/search", requireAuth, async (req: AuthRequest, res: Response) => {
   } catch (err) {
     console.error("[API] GET /customers/search error:", err);
     fail(res, 500, "Failed to search customers.");
+  }
+});
+
+// ─── GET /api/v1/customers/problematic ────────────────────────────────────────
+// Laporan pelanggan sering bermasalah: peringkat pelanggan berdasarkan jumlah
+// tiket terhubung (customer_id) dalam rentang hari terakhir.
+router.get("/problematic", requireAuth, async (req: AuthRequest, res: Response) => {
+  const daysRaw = parseInt(String(req.query.days ?? "90"), 10);
+  const days = [30, 90, 365].includes(daysRaw) ? daysRaw : null;
+  if (days === null) {
+    fail(res, 400, "Parameter days harus 30, 90, atau 365.");
+    return;
+  }
+  const minRaw = parseInt(String(req.query.min ?? "2"), 10);
+  if (!Number.isFinite(minRaw) || minRaw < 1 || minRaw > 100) {
+    fail(res, 400, "Parameter min harus bilangan 1-100.");
+    return;
+  }
+  const limitRaw = parseInt(String(req.query.limit ?? "50"), 10);
+  if (!Number.isFinite(limitRaw) || limitRaw < 1 || limitRaw > 200) {
+    fail(res, 400, "Parameter limit harus bilangan 1-200.");
+    return;
+  }
+  const tag = req.query.tag ? String(req.query.tag).trim().toUpperCase() : null;
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+  const params: unknown[] = [since];
+  let tagClause = "";
+  if (tag) {
+    params.push(tag);
+    tagClause = "AND bs.tag = ?";
+  }
+  params.push(minRaw, limitRaw);
+
+  try {
+    const rows = await db.query(
+      `SELECT c.id, c.customer_code, c.name, c.phone, c.address,
+              c.package_name, c.subscription_status,
+              bs.tag AS billing_tag,
+              COUNT(t.id) AS ticket_count,
+              COUNT(t.id) FILTER (WHERE t.status IN ('open','in-progress')) AS active_count,
+              COUNT(t.id) FILTER (WHERE t.type = 'maintenance')  AS maintenance,
+              COUNT(t.id) FILTER (WHERE t.type = 'installation') AS installation,
+              COUNT(t.id) FILTER (WHERE t.type = 'dismantle')    AS dismantle,
+              MAX(t.created_at) AS last_ticket_at,
+              (SELECT t2.issue FROM tickets t2
+                WHERE t2.customer_id = c.id AND t2.created_at >= ?
+                ORDER BY t2.created_at DESC LIMIT 1) AS last_issue
+       FROM tickets t
+       JOIN customers c ON c.id = t.customer_id
+       JOIN billing_sources bs ON bs.id = c.billing_source_id
+       WHERE t.created_at >= ?
+         ${tagClause}
+       GROUP BY c.id
+       HAVING COUNT(t.id) >= ?
+       ORDER BY ticket_count DESC, last_ticket_at DESC
+       LIMIT ?`,
+      // placeholder last_issue memakai since yang sama, di posisi pertama
+      [since, ...params]
+    );
+    const num = (v: unknown) => parseInt(String(v ?? "0"), 10) || 0;
+    ok(res, {
+      days,
+      min: minRaw,
+      tag,
+      customers: rows.map((r: any) => ({
+        id: r.id,
+        customerCode: r.customer_code,
+        name: r.name,
+        phone: r.phone,
+        address: r.address,
+        packageName: r.package_name,
+        subscriptionStatus: r.subscription_status,
+        billingTag: r.billing_tag,
+        ticketCount: num(r.ticket_count),
+        activeCount: num(r.active_count),
+        byType: {
+          maintenance: num(r.maintenance),
+          installation: num(r.installation),
+          dismantle: num(r.dismantle),
+        },
+        lastTicketAt: r.last_ticket_at ?? null,
+        lastIssue: r.last_issue ?? null,
+      })),
+    });
+  } catch (err) {
+    console.error("[API] GET /customers/problematic error:", err);
+    fail(res, 500, "Failed to fetch problematic customers.");
   }
 });
 

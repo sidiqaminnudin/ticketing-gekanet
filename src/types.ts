@@ -85,6 +85,23 @@ export interface CustomerHistory {
   }>;
 }
 
+/** Baris laporan pelanggan sering bermasalah (GET /customers/problematic) */
+export interface ProblematicCustomer {
+  id: number;
+  customerCode?: string | null;
+  name: string;
+  phone?: string | null;
+  address?: string | null;
+  packageName?: string | null;
+  subscriptionStatus?: string | null; // On / Off
+  billingTag?: string | null;
+  ticketCount: number;
+  activeCount: number;
+  byType: { maintenance: number; installation: number; dismantle: number };
+  lastTicketAt?: string | null;
+  lastIssue?: string | null;
+}
+
 /** Sumber billing eBilling (Pengaturan → Billing); password tidak pernah dikirim API */
 export interface BillingSource {
   id: number;

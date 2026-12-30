@@ -52,7 +52,7 @@ import * as XLSX from 'xlsx';
 import { cn } from './lib/utils';
 import api from './lib/api';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings, Customer, CustomerHistory, BillingSource } from './types';
+import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings, Customer, CustomerHistory, BillingSource, ProblematicCustomer } from './types';
 
 // --- Components ---
 
@@ -303,6 +303,168 @@ function CustomerHistoryPanel({ customerId }: { customerId: number | string }) {
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+function ProblematicCustomersView() {
+  const [days, setDays] = useState<30 | 90 | 365>(90);
+  const [tag, setTag] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
+  const [rows, setRows] = useState<ProblematicCustomer[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [selected, setSelected] = useState<ProblematicCustomer | null>(null);
+
+  useEffect(() => {
+    api.get<{ status: string; data: string[] }>('/billing-sources/tags')
+      .then(res => setTags(res.data.data ?? []))
+      .catch(() => setTags([]));
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError('');
+    api.get<{ status: string; data: { customers: ProblematicCustomer[] } }>('/customers/problematic', {
+      params: { days, ...(tag ? { tag } : {}), min: 2, limit: 50 },
+    })
+      .then(res => { if (!cancelled) setRows(res.data.data?.customers ?? []); })
+      .catch(() => { if (!cancelled) { setRows([]); setError('Gagal memuat laporan. Coba refresh halaman.'); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [days, tag]);
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h3 className="text-lg font-bold text-gray-900">Pelanggan Sering Bermasalah</h3>
+        <p className="text-sm text-gray-500">
+          Peringkat pelanggan dengan request terbanyak. Klik baris untuk lihat riwayat tiketnya.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {([30, 90, 365] as const).map(d => (
+          <button
+            key={d}
+            onClick={() => setDays(d)}
+            className={cn(
+              'px-4 py-2 rounded-lg text-sm font-medium transition-colors',
+              days === d ? 'bg-blue-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+            )}
+          >
+            {d === 365 ? '1 tahun' : `${d} hari`}
+          </button>
+        ))}
+        <Select className="w-auto" value={tag} onChange={e => setTag(e.target.value)}>
+          <option value="">Semua tag</option>
+          {tags.map(t => <option key={t} value={t}>{t}</option>)}
+        </Select>
+        {loading && <Loader2 className="w-4 h-4 animate-spin text-gray-400" />}
+      </div>
+
+      {error && <p className="text-sm text-red-600">{error}</p>}
+
+      <Card>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
+                <th className="px-4 py-3 font-semibold">#</th>
+                <th className="px-4 py-3 font-semibold">Pelanggan</th>
+                <th className="px-4 py-3 font-semibold">Paket</th>
+                <th className="px-4 py-3 font-semibold text-center">Request</th>
+                <th className="px-4 py-3 font-semibold text-center">Aktif</th>
+                <th className="px-4 py-3 font-semibold">Terakhir</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr
+                  key={r.id}
+                  onClick={() => setSelected(r)}
+                  className="border-b border-gray-50 last:border-0 hover:bg-blue-50/60 cursor-pointer transition-colors"
+                >
+                  <td className="px-4 py-3 text-gray-400 font-semibold">{i + 1}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-gray-900">{r.name}</span>
+                      {r.billingTag && <Badge variant="info" className="text-[10px] px-1.5 py-0">{r.billingTag}</Badge>}
+                      <Badge variant={r.subscriptionStatus === 'On' ? 'success' : 'danger'} className="text-[10px] px-1.5 py-0">
+                        {r.subscriptionStatus || '-'}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-gray-500 mt-0.5 truncate max-w-xs">
+                      {[r.customerCode, r.phone, r.address].filter(Boolean).join(' • ')}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 text-gray-600">{r.packageName || '-'}</td>
+                  <td className="px-4 py-3 text-center">
+                    <span className={cn('font-bold', r.ticketCount >= 4 ? 'text-red-600' : r.ticketCount >= 3 ? 'text-orange-600' : 'text-gray-900')}>
+                      {r.ticketCount}x
+                    </span>
+                    <p className="text-[10px] text-gray-400">
+                      {r.byType.maintenance} perbaikan
+                      {r.byType.installation > 0 && ` • ${r.byType.installation} pasang`}
+                      {r.byType.dismantle > 0 && ` • ${r.byType.dismantle} cabut`}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3 text-center">
+                    {r.activeCount > 0
+                      ? <Badge variant="warning">{r.activeCount}</Badge>
+                      : <span className="text-gray-400">-</span>}
+                  </td>
+                  <td className="px-4 py-3 text-gray-600">
+                    {r.lastTicketAt ? format(parseISO(r.lastTicketAt), 'd MMM yyyy') : '-'}
+                    {r.lastIssue && <p className="text-[11px] text-gray-500 truncate max-w-[180px]">{r.lastIssue}</p>}
+                  </td>
+                </tr>
+              ))}
+              {!loading && rows.length === 0 && !error && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-gray-500">
+                    Tidak ada pelanggan dengan 2 request atau lebih dalam {days === 365 ? '1 tahun' : `${days} hari`} terakhir{tag ? ` untuk tag ${tag}` : ''}. Bagus, lagi adem.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <p className="text-xs text-gray-400">
+        Hanya menghitung tiket yang terhubung ke data pelanggan eBilling. Pelanggan dengan 1 request tidak ditampilkan.
+      </p>
+
+      <AnimatePresence>
+        {selected && (
+          <motion.div
+            initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+            className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4"
+            onClick={() => setSelected(null)}
+          >
+            <motion.div
+              initial={{ scale: 0.97, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.97, opacity: 0 }}
+              className="bg-white rounded-2xl shadow-xl w-full max-w-lg max-h-[85vh] overflow-y-auto p-5 space-y-3"
+              onClick={e => e.stopPropagation()}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h4 className="font-bold text-gray-900">{selected.name}</h4>
+                  <p className="text-xs text-gray-500">
+                    {[selected.customerCode, selected.phone, selected.address].filter(Boolean).join(' • ')}
+                  </p>
+                </div>
+                <button onClick={() => setSelected(null)} className="p-1.5 text-gray-400 hover:bg-gray-100 rounded-lg">
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <CustomerHistoryPanel customerId={selected.id} />
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
@@ -710,6 +872,7 @@ function AppShell() {
     { id: 'tickets_closed', label: 'Tiket Closed', icon: CheckCircle2, roles: ['admin', 'supervisor', 'superuser'] },
     { id: 'export', label: 'Export', icon: Download, roles: ['admin', 'supervisor', 'superuser'] },
     { id: 'reports', label: 'Laporan', icon: CheckCircle2, roles: ['admin', 'supervisor', 'superuser'] },
+    { id: 'problematic', label: 'Pelanggan Bermasalah', icon: AlertCircle, roles: ['admin', 'technician', 'supervisor', 'superuser'] },
     { id: 'users', label: 'User', icon: Users, roles: ['superuser'] },
     { id: 'logs', label: 'Log Aktivitas', icon: RefreshCw, roles: ['superuser'] },
     { id: 'settings', label: 'Pengaturan', icon: Settings, roles: ['superuser'] },
@@ -841,6 +1004,11 @@ function AppShell() {
             {activeTab === 'reports' && (
               <motion.div key="reports" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
                 <ReportsView tickets={tickets} users={users} />
+              </motion.div>
+            )}
+            {activeTab === 'problematic' && (
+              <motion.div key="problematic" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                <ProblematicCustomersView />
               </motion.div>
             )}
             {activeTab === 'users' && (
