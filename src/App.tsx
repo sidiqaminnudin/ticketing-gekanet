@@ -317,8 +317,8 @@ function ProblematicCustomersView() {
   const [selected, setSelected] = useState<ProblematicCustomer | null>(null);
 
   useEffect(() => {
-    api.get<{ status: string; data: string[] }>('/billing-sources/tags')
-      .then(res => setTags(res.data.data ?? []))
+    api.get<{ status: string; data: Array<{ tag: string; isActive: boolean }> }>('/billing-sources/tags')
+      .then(res => setTags((res.data.data ?? []).map(t => t.tag)))
       .catch(() => setTags([]));
   }, []);
 
