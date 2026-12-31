@@ -29,8 +29,11 @@ const COLUMN_ALLOWLIST = {
   "Pembayaran Terakhir": "lastPaymentAt",
 };
 
-const LOGIN_URL = "https://e.ebilling.id:2053/billing/login.php";
-const CUSTOMERS_PAGE_URL = "https://e.ebilling.id:2053/billing/?page=data-warga";
+// eBilling pernah jalan di port 2053, lalu pindah ke 443 (2026-12-31 port
+// 2053 connection refused). Coba 443 dulu, fallback 2053 bila fetch gagal.
+const EBILLING_BASES = ["https://e.ebilling.id", "https://e.ebilling.id:2053"];
+let LOGIN_URL = `${EBILLING_BASES[0]}/billing/login.php`;
+let CUSTOMERS_PAGE_URL = `${EBILLING_BASES[0]}/billing/?page=data-warga`;
 
 // ─── Util teks ───────────────────────────────────────────────────────────────
 
@@ -271,13 +274,30 @@ export async function checkCustomerCount({ account, username, password }) {
     btnLogin: "",
   });
 
-  let res = await fetch(LOGIN_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: loginBody.toString(),
-    redirect: "manual",
-    signal: AbortSignal.timeout(30_000),
-  });
+  let res = null;
+  let lastFetchError = null;
+  for (const base of EBILLING_BASES) {
+    LOGIN_URL = `${base}/billing/login.php`;
+    CUSTOMERS_PAGE_URL = `${base}/billing/?page=data-warga`;
+    try {
+      res = await fetch(LOGIN_URL, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: loginBody.toString(),
+        redirect: "manual",
+        signal: AbortSignal.timeout(30_000),
+      });
+      break;
+    } catch (err) {
+      lastFetchError = err;
+      res = null;
+    }
+  }
+  if (!res) {
+    throw new Error(
+      `Tidak bisa menghubungi eBilling (443 dan 2053 gagal): ${lastFetchError?.cause?.message || lastFetchError?.message || "fetch failed"}`
+    );
+  }
   collectCookies(res.headers, jar);
   await res.text().catch(() => "");
 
