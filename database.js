@@ -124,6 +124,8 @@ function initSchema(db) {
       status                 TEXT    NOT NULL DEFAULT 'open'
                                CHECK (status IN ('open', 'in-progress', 'completed', 'cancelled')),
       customer_name          TEXT    NOT NULL DEFAULT '',
+      customer_id            INTEGER NULL DEFAULT NULL,
+      billing_tag            TEXT    NULL DEFAULT NULL,
       address                TEXT    NOT NULL DEFAULT '',
       location_url           TEXT    NULL DEFAULT NULL,
       phone                  TEXT    NOT NULL DEFAULT '',
@@ -137,7 +139,8 @@ function initSchema(db) {
       report_attachment_url  TEXT    NULL DEFAULT NULL,
       report_attachment_name TEXT    NULL DEFAULT NULL,
       billing_entered        INTEGER NOT NULL DEFAULT 0,
-      created_by             TEXT    NOT NULL DEFAULT 'system'
+      created_by             TEXT    NOT NULL DEFAULT 'system',
+      FOREIGN KEY (customer_id) REFERENCES customers (id) ON DELETE SET NULL
     );
 
     CREATE INDEX IF NOT EXISTS idx_tickets_status     ON tickets (status);
@@ -210,6 +213,64 @@ function initSchema(db) {
     );
 
     CREATE INDEX IF NOT EXISTS idx_short_links_target ON short_links (target_url);
+
+    -- ── Integrasi eBilling (docs/integrasi-ebilling.md) ─────────────────────
+    -- Satu baris per aplikasi billing (GEKA, GECONNECT, ...). Password
+    -- terenkripsi AES-256-GCM (services/billing-crypto.js), kunci dari env
+    -- BILLING_SECRET_KEY. is_active 0/1, timestamp ISO-8601 UTC (TEXT).
+    CREATE TABLE IF NOT EXISTS billing_sources (
+      id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+      tag                 TEXT    NOT NULL UNIQUE,
+      account             TEXT    NOT NULL,
+      username            TEXT    NOT NULL,
+      password_encrypted  TEXT    NOT NULL,
+      is_active           INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+      customer_count      INTEGER NULL DEFAULT NULL,
+      last_checked_at     TEXT    NULL DEFAULT NULL,
+      last_synced_at      TEXT    NULL DEFAULT NULL,
+      last_sync_status    TEXT    NULL DEFAULT NULL,
+      last_sync_message   TEXT    NULL DEFAULT NULL,
+      created_at          TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      updated_at          TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+
+    CREATE TRIGGER IF NOT EXISTS trg_billing_sources_updated_at
+    AFTER UPDATE ON billing_sources
+    FOR EACH ROW
+    WHEN NEW.updated_at = OLD.updated_at
+    BEGIN
+      UPDATE billing_sources SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = OLD.id;
+    END;
+
+    -- Salinan lokal pelanggan eBilling (allowlist parser; kolom
+    -- password/secret/KTP/link pembayaran tidak pernah masuk).
+    -- Kunci unik (billing_source_id, ebilling_id): "ID Pelanggan"
+    -- (customer_code) tidak unik sempurna di eBilling.
+    CREATE TABLE IF NOT EXISTS customers (
+      id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+      billing_source_id   INTEGER NOT NULL,
+      ebilling_id         INTEGER NOT NULL,
+      customer_code       TEXT    NULL DEFAULT NULL,
+      name                TEXT    NOT NULL,
+      phone               TEXT    NULL DEFAULT NULL,
+      phone2              TEXT    NULL DEFAULT NULL,
+      address             TEXT    NULL DEFAULT NULL,
+      package_name        TEXT    NULL DEFAULT NULL,
+      subscription_status TEXT    NULL DEFAULT NULL,
+      router_name         TEXT    NULL DEFAULT NULL,
+      location_name       TEXT    NULL DEFAULT NULL,
+      coordinates         TEXT    NULL DEFAULT NULL,
+      registered_at       TEXT    NULL DEFAULT NULL,
+      last_payment_at     TEXT    NULL DEFAULT NULL,
+      synced_at           TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+      UNIQUE (billing_source_id, ebilling_id),
+      FOREIGN KEY (billing_source_id) REFERENCES billing_sources (id) ON DELETE CASCADE
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_customers_name   ON customers (LOWER(name));
+    CREATE INDEX IF NOT EXISTS idx_customers_phone  ON customers (phone);
+    CREATE INDEX IF NOT EXISTS idx_customers_code   ON customers (customer_code);
+    CREATE INDEX IF NOT EXISTS idx_customers_source ON customers (billing_source_id);
   `);
 
   ensureTicketColumns(db);
@@ -259,12 +320,21 @@ function ensureTicketColumns(db) {
     ["attachment_name", "TEXT NULL DEFAULT NULL"],
     ["report_attachment_url", "TEXT NULL DEFAULT NULL"],
     ["report_attachment_name", "TEXT NULL DEFAULT NULL"],
+    // Integrasi eBilling: tautan pelanggan + tag billing (snapshot teks).
+    ["customer_id", "INTEGER NULL DEFAULT NULL REFERENCES customers (id) ON DELETE SET NULL"],
+    ["billing_tag", "TEXT NULL DEFAULT NULL"],
   ];
   for (const [col, def] of additions) {
     if (!existing.has(col)) {
       db.exec(`ALTER TABLE tickets ADD COLUMN ${col} ${def}`);
     }
   }
+  // Index dibuat di sini (setelah kolom dipastikan ada) agar DB lama
+  // tanpa customer_id/billing_tag tidak gagal saat initSchema.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_tickets_customer_id ON tickets (customer_id);
+    CREATE INDEX IF NOT EXISTS idx_tickets_billing_tag ON tickets (billing_tag);
+  `);
 }
 
 function seedDefaults(db) {
@@ -558,15 +628,21 @@ const tickets = {
   async create(data) {
     return transaction(async (q) => {
       const now = nowIso();
+      const customerId = data.customerId ?? data.customer_id ?? null;
+      const rawBillingTag = data.billingTag ?? data.billing_tag ?? null;
+      const billingTag = rawBillingTag
+        ? String(rawBillingTag).trim().toUpperCase() || null
+        : null;
       const rows = await q(
         `INSERT INTO tickets (
            created_at, updated_at,
            type, status,
-           customer_name, address, location_url, phone,
+           customer_name, customer_id, billing_tag,
+           address, location_url, phone,
            issue, package_name, notes,
            attachment_url, attachment_name,
            billing_entered, created_by
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id`,
         [
           now,
@@ -574,6 +650,8 @@ const tickets = {
           data.type   || "maintenance",
           data.status || "open",
           String(data.customerName || "").trim().toUpperCase(),
+          customerId === "" ? null : customerId,
+          billingTag,
           String(data.address || "").trim().toUpperCase(),
           data.locationUrl  || null,
           data.phone        || "",
@@ -624,12 +702,24 @@ const tickets = {
         reportAttachmentName: "report_attachment_name",
         billingEntered:       "billing_entered",
         completedAt:          "completed_at",
+        customerId:           "customer_id",
+        customer_id:          "customer_id",
+        billingTag:           "billing_tag",
+        billing_tag:          "billing_tag",
       };
 
+      const seenCols = new Set();
       for (const [jsKey, sqlCol] of Object.entries(fieldMap)) {
-        if (data[jsKey] !== undefined) {
+        if (data[jsKey] !== undefined && !seenCols.has(sqlCol)) {
+          seenCols.add(sqlCol);
           sets.push(`${sqlCol} = ?`);
-          if (jsKey === "billingEntered") {
+          if (jsKey === "customerId" || jsKey === "customer_id") {
+            params.push(data[jsKey] === "" ? null : data[jsKey]);
+          } else if (jsKey === "billingTag" || jsKey === "billing_tag") {
+            params.push(
+              data[jsKey] ? String(data[jsKey]).trim().toUpperCase() || null : null
+            );
+          } else if (jsKey === "billingEntered") {
             params.push(data[jsKey] ? 1 : 0);
           } else if (jsKey === "completedAt") {
             params.push(data[jsKey] ? new Date(data[jsKey]).toISOString() : null);
@@ -844,6 +934,8 @@ function normaliseTicket(row) {
     type:                  row.type,
     status:                row.status,
     customerName:          row.customer_name,
+    customerId:            row.customer_id ?? null,
+    billingTag:            row.billing_tag ?? null,
     address:               row.address,
     locationUrl:           row.location_url    || undefined,
     phone:                 row.phone           || "",
