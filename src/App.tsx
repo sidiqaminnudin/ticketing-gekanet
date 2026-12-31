@@ -145,6 +145,38 @@ const Badge = ({ children, variant = 'default', className }: { children: React.R
 
 // --- Integrasi eBilling: autocomplete pelanggan, tag billing, riwayat ---
 
+// Koordinat pelanggan dari eBilling berbentuk "lat, lng". Validasi ketat:
+// hanya dua angka desimal dalam rentang bumi, bukan 0,0.
+function parseCustomerCoordinates(coordinates?: string | null): [number, number] | null {
+  if (!coordinates) return null;
+  const m = coordinates.trim().match(/^([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)$/);
+  if (!m) return null;
+  const lat = parseFloat(m[1]);
+  const lng = parseFloat(m[2]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+  if (lat === 0 && lng === 0) return null;
+  return [lat, lng];
+}
+
+function locationUrlFromCoordinates(coordinates?: string | null): string | null {
+  const coords = parseCustomerCoordinates(coordinates);
+  if (!coords) return null;
+  return `https://www.google.com/maps?q=${coords[0]},${coords[1]}`;
+}
+
+// Wajib cek titik lokasi sebelum simpan/submit: kosong atau link tanpa
+// koordinat yang bisa diekstrak (mis. link pendek) ditolak.
+function validateLocationUrl(url?: string): string | null {
+  if (!url || !url.trim()) {
+    return 'Titik lokasi wajib diisi. Pilih pelanggan dari saran (bila ada titik lokasinya) atau tempel link Google Maps / shareloc.';
+  }
+  if (!extractCoordinates(url)) {
+    return 'Titik lokasi belum terverifikasi: link tidak mengandung koordinat. Klik tombol Check (ikon pencarian) di samping field lokasi, lalu coba simpan lagi.';
+  }
+  return null;
+}
+
 function CustomerAutocomplete({ value, onChangeText, onSelect, required }: {
   value: string;
   onChangeText: (name: string) => void;
@@ -215,6 +247,17 @@ function CustomerAutocomplete({ value, onChangeText, onSelect, required }: {
               <p className="text-[11px] text-gray-500 mt-0.5 truncate">
                 {[c.customerCode, c.packageName, c.phone, c.address].filter(Boolean).join(' • ')}
               </p>
+              {parseCustomerCoordinates(c.coordinates) ? (
+                <p className="text-[11px] text-green-600 mt-0.5 flex items-center gap-1">
+                  <MapPin className="w-3 h-3 shrink-0" />
+                  Titik lokasi: {parseCustomerCoordinates(c.coordinates)?.join(', ')}
+                </p>
+              ) : (
+                <p className="text-[11px] text-amber-600 mt-0.5 flex items-center gap-1">
+                  <MapPin className="w-3 h-3 shrink-0" />
+                  Titik lokasi belum ada
+                </p>
+              )}
             </button>
           ))}
         </div>
@@ -1306,6 +1349,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
   const [mapMode, setMapMode] = useState<'street' | 'satellite' | 'hybrid'>('hybrid');
   const [isMapModeDropdownOpen, setIsMapModeDropdownOpen] = useState(false);
   const [isResolving, setIsResolving] = useState(false);
+  const [locationErrors, setLocationErrors] = useState({ newTicket: '', editTicket: '', report: '' });
   const [ticketModalMode, setTicketModalMode] = useState<'action' | 'edit'>('action');
   const [isCreatingTicket, setIsCreatingTicket] = useState(false);
   const [isUpdatingTicket, setIsUpdatingTicket] = useState(false);
@@ -1456,6 +1500,14 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
 
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const locationError = validateLocationUrl(newTicket.locationUrl);
+    if (locationError) {
+      setLocationErrors(prev => ({ ...prev, newTicket: locationError }));
+      document.getElementById('new-ticket-location')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    setLocationErrors(prev => ({ ...prev, newTicket: '' }));
     
     // Check ref synchronously to prevent race conditions
     if (isCreatingTicketRef.current) return;
@@ -1515,6 +1567,18 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
     
     // Check ref synchronously to prevent race conditions
     if (!selectedTicket || isUpdatingTicketRef.current) return;
+
+    // Edit data tiket menyimpan locationUrl: titik lokasi wajib terverifikasi.
+    // Mode aksi/laporan tidak mengubah lokasi, jadi tidak diblokir di sini.
+    if (ticketModalMode === 'edit') {
+      const locationError = validateLocationUrl(report.locationUrl);
+      if (locationError) {
+        setLocationErrors(prev => ({ ...prev, report: locationError }));
+        document.getElementById('report-location')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      setLocationErrors(prev => ({ ...prev, report: '' }));
+    }
 
     // Rule: a ticket may only be closed when an executor (technician) is assigned.
     if (ticketModalMode === 'action' && report.status === 'completed' && report.assignedTechnicianIds.length === 0) {
@@ -1581,6 +1645,14 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
 
   const handleEditTicketSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+
+    const locationError = validateLocationUrl(editTicket.locationUrl);
+    if (locationError) {
+      setLocationErrors(prev => ({ ...prev, editTicket: locationError }));
+      document.getElementById('edit-ticket-location')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    setLocationErrors(prev => ({ ...prev, editTicket: '' }));
     
     // Check ref synchronously to prevent race conditions
     if (!selectedTicket || isEditingTicketRef.current) return;
@@ -2225,15 +2297,20 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                       required
                       value={newTicket.customerName}
                       onChangeText={name => setNewTicket(prev => ({ ...prev, customerName: name, customerId: null }))}
-                      onSelect={c => setNewTicket(prev => ({
-                        ...prev,
-                        customerName: c.name,
-                        customerId: c.id,
-                        billingTag: c.billingTag || prev.billingTag,
-                        phone: c.phone || prev.phone,
-                        address: c.address || prev.address,
-                        package: prev.type === 'installation' && c.packageName ? c.packageName : prev.package,
-                      }))}
+                      onSelect={c => {
+                        const locUrl = locationUrlFromCoordinates(c.coordinates);
+                        if (locUrl) setLocationErrors(prev => ({ ...prev, newTicket: '' }));
+                        setNewTicket(prev => ({
+                          ...prev,
+                          customerName: c.name,
+                          customerId: c.id,
+                          billingTag: c.billingTag || prev.billingTag,
+                          phone: c.phone || prev.phone,
+                          address: c.address || prev.address,
+                          locationUrl: locUrl || prev.locationUrl,
+                          package: prev.type === 'installation' && c.packageName ? c.packageName : prev.package,
+                        }));
+                      }}
                     />
                     {newTicket.customerId && (
                       <p className="text-[11px] text-green-600 mt-1">Terhubung ke data pelanggan billing.</p>
@@ -2259,7 +2336,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                   </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center justify-between">
-                      Lokasi (Link Google Maps / Shareloc)
+                      Lokasi (Link Google Maps / Shareloc) <span className="text-red-500">*</span>
                       {newTicket.locationUrl && extractCoordinates(newTicket.locationUrl) && (
                         <span className="text-[10px] text-green-600 font-bold flex items-center gap-1">
                           <CheckCircle className="w-3 h-3" />
@@ -2270,15 +2347,16 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <div className="flex gap-2">
                       <div className="relative flex-1">
                         <Input
+                          id="new-ticket-location"
                           className="pr-10"
                           value={newTicket.locationUrl}
-                          onChange={e => setNewTicket({ ...newTicket, locationUrl: e.target.value })}
+                          onChange={e => { setNewTicket({ ...newTicket, locationUrl: e.target.value }); setLocationErrors(prev => ({ ...prev, newTicket: '' })); }}
                           placeholder="Tempelkan link Google Maps di sini"
                         />
                         {newTicket.locationUrl && (
                           <button
                             type="button"
-                            onClick={() => setNewTicket({ ...newTicket, locationUrl: '' })}
+                            onClick={() => { setNewTicket({ ...newTicket, locationUrl: '' }); setLocationErrors(prev => ({ ...prev, newTicket: '' })); }}
                             className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                           >
                             <X className="w-3 h-3" />
@@ -2289,6 +2367,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         type="button"
                         variant="outline"
                         className="shrink-0 h-10 px-3"
+                        title="Check titik lokasi"
+                        aria-label="Check titik lokasi"
                         disabled={!newTicket.locationUrl || isResolving}
                         onClick={async () => {
                           if (!newTicket.locationUrl) return;
@@ -2328,6 +2408,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                             <span className="text-[10px] italic">Link tidak mengandung koordinat. Coba klik tombol "Check" di atas.</span>
                           </div>
                         )}
+                      </div>
+                    )}
+                    {locationErrors.newTicket && (
+                      <div className="mt-2 p-2 bg-red-50 rounded-lg border border-red-200 flex items-start gap-2 text-red-700">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span className="text-[11px] font-medium">{locationErrors.newTicket}</span>
                       </div>
                     )}
                   </div>
@@ -2548,14 +2634,19 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         required
                         value={editTicket.customerName}
                         onChangeText={name => setEditTicket(prev => ({ ...prev, customerName: name, customerId: null }))}
-                        onSelect={c => setEditTicket(prev => ({
-                          ...prev,
-                          customerName: c.name,
-                          customerId: c.id,
-                          billingTag: c.billingTag || prev.billingTag,
-                          phone: c.phone || prev.phone,
-                          address: c.address || prev.address,
-                        }))}
+                        onSelect={c => {
+                          const locUrl = locationUrlFromCoordinates(c.coordinates);
+                          if (locUrl) setLocationErrors(prev => ({ ...prev, editTicket: '' }));
+                          setEditTicket(prev => ({
+                            ...prev,
+                            customerName: c.name,
+                            customerId: c.id,
+                            billingTag: c.billingTag || prev.billingTag,
+                            phone: c.phone || prev.phone,
+                            address: c.address || prev.address,
+                            locationUrl: locUrl || prev.locationUrl,
+                          }));
+                        }}
                       />
                       {editTicket.customerId && (
                         <p className="text-[11px] text-green-600 mt-1">Terhubung ke data pelanggan billing.</p>
@@ -2576,8 +2667,85 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     <Textarea className="uppercase" value={editTicket.address} onChange={e => setEditTicket({ ...editTicket, address: e.target.value })} />
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Link Lokasi</label>
-                    <Input value={editTicket.locationUrl} onChange={e => setEditTicket({ ...editTicket, locationUrl: e.target.value })} placeholder="https://maps.google.com/..." />
+                    <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center justify-between">
+                      Link Lokasi <span className="text-red-500">*</span>
+                      {editTicket.locationUrl && extractCoordinates(editTicket.locationUrl) && (
+                        <span className="text-[10px] text-green-600 font-bold flex items-center gap-1">
+                          <CheckCircle className="w-3 h-3" />
+                          Ready
+                        </span>
+                      )}
+                    </label>
+                    <div className="flex gap-2">
+                      <div className="relative flex-1">
+                        <Input
+                          id="edit-ticket-location"
+                          className="pr-10"
+                          value={editTicket.locationUrl}
+                          onChange={e => { setEditTicket({ ...editTicket, locationUrl: e.target.value }); setLocationErrors(prev => ({ ...prev, editTicket: '' })); }}
+                          placeholder="Tempelkan link Google Maps di sini"
+                        />
+                        {editTicket.locationUrl && (
+                          <button
+                            type="button"
+                            onClick={() => { setEditTicket({ ...editTicket, locationUrl: '' }); setLocationErrors(prev => ({ ...prev, editTicket: '' })); }}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        className="shrink-0 h-10 px-3"
+                        title="Check titik lokasi"
+                        aria-label="Check titik lokasi"
+                        disabled={!editTicket.locationUrl || isResolving}
+                        onClick={async () => {
+                          if (!editTicket.locationUrl) return;
+                          setIsResolving(true);
+                          try {
+                            const res = await fetch(`/api/resolve-url?url=${encodeURIComponent(editTicket.locationUrl)}`);
+                            if (res.ok) {
+                              const data = await res.json();
+                              setEditTicket(prev => ({ ...prev, locationUrl: data.url }));
+                              setLocationErrors(prev => ({ ...prev, editTicket: '' }));
+                            }
+                          } catch (err) {
+                            console.error(err);
+                          } finally {
+                            setIsResolving(false);
+                          }
+                        }}
+                      >
+                        {isResolving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Search className="w-4 h-4" />}
+                      </Button>
+                    </div>
+                    {editTicket.locationUrl && (
+                      extractCoordinates(editTicket.locationUrl) ? (
+                        <div className="mt-2 p-2 bg-blue-50 rounded-lg border border-blue-100 flex items-center justify-between">
+                          <div className="flex items-center gap-2">
+                            <MapPin className="w-3 h-3 text-blue-600" />
+                            <span className="text-[10px] font-mono text-blue-700">
+                              {extractCoordinates(editTicket.locationUrl)?.join(', ')}
+                            </span>
+                          </div>
+                          <span className="text-[10px] bg-blue-600 text-white px-1.5 py-0.5 rounded font-bold uppercase tracking-wider">OK</span>
+                        </div>
+                      ) : (
+                        <div className="mt-2 p-2 bg-amber-50 rounded-lg border border-amber-100 flex items-center gap-2 text-amber-700">
+                          <AlertCircle className="w-3 h-3" />
+                          <span className="text-[10px] italic">Link tidak mengandung koordinat. Coba klik tombol "Check" di atas.</span>
+                        </div>
+                      )
+                    )}
+                    {locationErrors.editTicket && (
+                      <div className="mt-2 p-2 bg-red-50 rounded-lg border border-red-200 flex items-start gap-2 text-red-700">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span className="text-[11px] font-medium">{locationErrors.editTicket}</span>
+                      </div>
+                    )}
                   </div>
                   {editTicket.type === 'installation' ? (
                     <div>
@@ -2757,14 +2925,19 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                           required
                           value={report.customerName}
                           onChangeText={name => setReport(prev => ({ ...prev, customerName: name, customerId: null }))}
-                          onSelect={c => setReport(prev => ({
-                            ...prev,
-                            customerName: c.name,
-                            customerId: c.id,
-                            billingTag: c.billingTag || prev.billingTag,
-                            phone: c.phone || prev.phone,
-                            address: c.address || prev.address,
-                          }))}
+                          onSelect={c => {
+                            const locUrl = locationUrlFromCoordinates(c.coordinates);
+                            if (locUrl) setLocationErrors(prev => ({ ...prev, report: '' }));
+                            setReport(prev => ({
+                              ...prev,
+                              customerName: c.name,
+                              customerId: c.id,
+                              billingTag: c.billingTag || prev.billingTag,
+                              phone: c.phone || prev.phone,
+                              address: c.address || prev.address,
+                              locationUrl: locUrl || prev.locationUrl,
+                            }));
+                          }}
                         />
                         {report.customerId && (
                           <p className="text-[11px] text-green-600 mt-1">Terhubung ke data pelanggan billing.</p>
@@ -2786,7 +2959,7 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-1 flex items-center justify-between">
-                        Lokasi (Link Google Maps / Shareloc)
+                        Lokasi (Link Google Maps / Shareloc) <span className="text-red-500">*</span>
                         {report.locationUrl && extractCoordinates(report.locationUrl) && (
                           <span className="text-[10px] text-green-600 font-bold flex items-center gap-1">
                             <CheckCircle className="w-3 h-3" />
@@ -2797,15 +2970,16 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                       <div className="flex gap-2">
                         <div className="relative flex-1">
                           <Input
+                            id="report-location"
                             className="pr-10"
                             value={report.locationUrl}
-                            onChange={e => setReport({ ...report, locationUrl: e.target.value })}
+                            onChange={e => { setReport({ ...report, locationUrl: e.target.value }); setLocationErrors(prev => ({ ...prev, report: '' })); }}
                             placeholder="Tempelkan link Google Maps di sini"
                           />
                           {report.locationUrl && (
                             <button
                               type="button"
-                              onClick={() => setReport({ ...report, locationUrl: '' })}
+                              onClick={() => { setReport({ ...report, locationUrl: '' }); setLocationErrors(prev => ({ ...prev, report: '' })); }}
                               className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
                             >
                               <X className="w-3 h-3" />
@@ -2816,6 +2990,8 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                           type="button"
                           variant="outline"
                           className="shrink-0 h-10 px-3"
+                          title="Check titik lokasi"
+                          aria-label="Check titik lokasi"
                           disabled={!report.locationUrl || isResolving}
                           onClick={async () => {
                             if (!report.locationUrl) return;
@@ -2840,6 +3016,12 @@ function TicketsView({ tickets, user, users, onRefresh, showClosed = false }: { 
                         <div className="mt-2 p-2 bg-amber-50 rounded-lg border border-amber-100 flex items-center gap-2 text-amber-700">
                           <AlertCircle className="w-3 h-3" />
                           <span className="text-[10px] italic">Link tidak mengandung koordinat. Coba klik tombol "Check" di atas.</span>
+                        </div>
+                      )}
+                      {locationErrors.report && (
+                        <div className="mt-2 p-2 bg-red-50 rounded-lg border border-red-200 flex items-start gap-2 text-red-700">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span className="text-[11px] font-medium">{locationErrors.report}</span>
                         </div>
                       )}
                     </div>
