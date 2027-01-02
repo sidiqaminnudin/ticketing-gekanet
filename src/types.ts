@@ -102,6 +102,25 @@ export interface ProblematicCustomer {
   lastIssue?: string | null;
 }
 
+/** Kandidat sync balik titik lokasi tiket → eBilling (GET /customers/location-candidates) */
+export interface LocationCandidate {
+  id: number;
+  name: string;
+  customerCode?: string | null;
+  phone?: string | null;
+  address?: string | null;
+  packageName?: string | null;
+  subscriptionStatus?: string | null;
+  billingTag?: string | null;
+  location: string; // "lat,lng" dari tiket terbaru
+  reason: 'empty' | 'far'; // kosong/default, atau jarak > 1 km
+  currentPoint?: string | null; // titik billing saat ini
+  distanceMeters?: number | null;
+  pointCount: number;
+  ticketCount: number;
+  lastTicketAt?: string | null;
+}
+
 /** Sumber billing eBilling (Pengaturan → Billing); password tidak pernah dikirim API */
 export interface BillingSource {
   id: number;

@@ -52,7 +52,7 @@ import * as XLSX from 'xlsx';
 import { cn } from './lib/utils';
 import api from './lib/api';
 import { AuthProvider, useAuth } from './context/AuthContext';
-import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings, Customer, CustomerHistory, BillingSource, ProblematicCustomer } from './types';
+import { User, Ticket, TicketType, TicketStatus, UserRole, AppSettings, Customer, CustomerHistory, BillingSource, ProblematicCustomer, LocationCandidate } from './types';
 
 // --- Components ---
 
@@ -145,24 +145,46 @@ const Badge = ({ children, variant = 'default', className }: { children: React.R
 
 // --- Integrasi eBilling: autocomplete pelanggan, tag billing, riwayat ---
 
-// Koordinat pelanggan dari eBilling berbentuk "lat, lng". Validasi ketat:
-// hanya dua angka desimal dalam rentang bumi, bukan 0,0.
+// Koordinat pelanggan dari eBilling bisa berbentuk "lat, lng", koma desimal
+// ("-7,123456, 110,123456"), atau link Google Maps yang mengandung koordinat.
+// Validasi ketat: dalam rentang bumi, bukan 0,0. Link pendek tanpa koordinat
+// (maps.app.goo.gl) mengembalikan null — linknya tetap dipakai apa adanya
+// oleh locationUrlFromCoordinates dan diverifikasi lewat tombol Check.
 function parseCustomerCoordinates(coordinates?: string | null): [number, number] | null {
   if (!coordinates) return null;
-  const m = coordinates.trim().match(/^([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)$/);
-  if (!m) return null;
-  const lat = parseFloat(m[1]);
-  const lng = parseFloat(m[2]);
+  const s = coordinates.trim();
+  let pair: [number, number] | null = null;
+  const m = s.match(/^([-+]?\d+(?:\.\d+)?)\s*,\s*([-+]?\d+(?:\.\d+)?)$/);
+  const decimalComma = s.match(/^([-+]?\d+),(\d+)\s*,\s*([-+]?\d+),(\d+)$/);
+  if (m) pair = [parseFloat(m[1]), parseFloat(m[2])];
+  else if (decimalComma) {
+    pair = [
+      parseFloat(`${decimalComma[1]}.${decimalComma[2]}`),
+      parseFloat(`${decimalComma[3]}.${decimalComma[4]}`),
+    ];
+  } else if (/^https?:\/\//i.test(s)) pair = extractCoordinates(s);
+  if (!pair) return null;
+  const [lat, lng] = pair;
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
   if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
   if (lat === 0 && lng === 0) return null;
   return [lat, lng];
 }
 
+// Link Maps di eBilling tanpa koordinat terbaca (link pendek): tetap ada
+// titik lokasinya, hanya belum terverifikasi sampai tombol Check diklik.
+function isMapsLink(coordinates?: string | null): boolean {
+  if (!coordinates) return false;
+  return /^https?:\/\/\S*(?:google\.[a-z.]+\/maps|maps\.app\.goo\.gl|goo\.gl\/maps)/i.test(coordinates.trim());
+}
+
 function locationUrlFromCoordinates(coordinates?: string | null): string | null {
   const coords = parseCustomerCoordinates(coordinates);
-  if (!coords) return null;
-  return `https://www.google.com/maps?q=${coords[0]},${coords[1]}`;
+  if (coords) return `https://www.google.com/maps?q=${coords[0]},${coords[1]}`;
+  // Link pendek: isi apa adanya supaya CS tinggal klik Check untuk
+  // verifikasi; validateLocationUrl tetap menolak simpan sebelum itu.
+  if (isMapsLink(coordinates)) return coordinates!.trim();
+  return null;
 }
 
 // Wajib cek titik lokasi sebelum simpan/submit: kosong atau link tanpa
@@ -251,6 +273,11 @@ function CustomerAutocomplete({ value, onChangeText, onSelect, required }: {
                 <p className="text-[11px] text-green-600 mt-0.5 flex items-center gap-1">
                   <MapPin className="w-3 h-3 shrink-0" />
                   Titik lokasi: {parseCustomerCoordinates(c.coordinates)?.join(', ')}
+                </p>
+              ) : isMapsLink(c.coordinates) ? (
+                <p className="text-[11px] text-green-600 mt-0.5 flex items-center gap-1">
+                  <MapPin className="w-3 h-3 shrink-0" />
+                  Titik lokasi: link Maps (klik Check setelah dipilih)
                 </p>
               ) : (
                 <p className="text-[11px] text-amber-600 mt-0.5 flex items-center gap-1">
@@ -508,6 +535,191 @@ function ProblematicCustomersView() {
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  );
+}
+
+function LocationWritebackView() {
+  const [tag, setTag] = useState('');
+  const [tags, setTags] = useState<string[]>([]);
+  const [rows, setRows] = useState<LocationCandidate[]>([]);
+  const [checked, setChecked] = useState<Set<number>>(new Set());
+  const [loading, setLoading] = useState(true);
+  const [syncing, setSyncing] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState('');
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await api.get<{ status: string; data: { total: number; candidates: LocationCandidate[] } }>(
+        '/customers/location-candidates',
+        { params: tag ? { tag } : {} }
+      );
+      setRows(res.data.data?.candidates ?? []);
+      setChecked(new Set());
+    } catch (err: any) {
+      setRows([]);
+      setError(err?.response?.data?.message || 'Gagal memuat kandidat. Coba refresh halaman.');
+    } finally {
+      setLoading(false);
+    }
+  }, [tag]);
+
+  useEffect(() => {
+    api.get<{ status: string; data: Array<{ tag: string; isActive: boolean }> }>('/billing-sources/tags')
+      .then(res => setTags((res.data.data ?? []).map(t => t.tag)))
+      .catch(() => setTags([]));
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const toggle = (id: number) => setChecked(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    return next;
+  });
+
+  const allChecked = rows.length > 0 && rows.every(r => checked.has(r.id));
+  const toggleAll = () => setChecked(allChecked ? new Set() : new Set(rows.slice(0, 50).map(r => r.id)));
+
+  const sync = async () => {
+    const ids = [...checked];
+    if (ids.length === 0) return;
+    if (!confirm(`Tulis titik lokasi ${ids.length} pelanggan ke eBilling pakai titik tiket terbaru? Yang koordinat billingnya kosong atau jaraknya lebih dari 1 km akan diganti, yang sudah dekat tidak ditimpa.`)) return;
+    setSyncing(true);
+    setResult('');
+    setError('');
+    try {
+      const res = await api.post<{ status: string; data: { okCount: number; errorCount: number; skippedCount: number; results: Array<{ name?: string; status: string; message?: string }> } }>(
+        '/customers/location-writeback',
+        { customerIds: ids }
+      );
+      const d = res.data.data;
+      const failed = (d.results ?? []).filter(r => r.status !== 'ok')
+        .map(r => `${r.name || '-'}: ${r.message || r.status}`).join('; ');
+      setResult(`Selesai: ${d.okCount} berhasil ditulis ke billing${d.skippedCount ? `, ${d.skippedCount} dilewati` : ''}${d.errorCount ? `, ${d.errorCount} gagal` : ''}.${failed ? ` Detail: ${failed}` : ''}`);
+      await load();
+    } catch (err: any) {
+      setError(err?.response?.data?.message || 'Sync balik gagal. Coba lagi.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h3 className="text-lg font-bold text-gray-900">Sync Lokasi ke Billing</h3>
+        <p className="text-sm text-gray-500">
+          Pelanggan yang koordinat billingnya kosong, atau jaraknya lebih dari 1 km dari titik tiket terbaru.
+          Pilih lalu sync — ditulis pakai titik tiket terbaru, yang jaraknya masih dekat tidak disentuh.
+        </p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Select className="w-auto" value={tag} onChange={e => setTag(e.target.value)}>
+          <option value="">Semua tag</option>
+          {tags.map(t => <option key={t} value={t}>{t}</option>)}
+        </Select>
+        <span className="text-sm text-gray-500">{rows.length} kandidat</span>
+        {loading && <Loader2 className="w-4 h-4 animate-spin text-gray-400" />}
+        <button
+          onClick={sync}
+          disabled={syncing || checked.size === 0}
+          className="ml-auto px-4 py-2 rounded-lg text-sm font-medium bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+        >
+          {syncing && <Loader2 className="w-4 h-4 animate-spin" />}
+          Sync ke Billing ({checked.size})
+        </button>
+      </div>
+
+      {error && <p className="text-sm text-red-600">{error}</p>}
+      {result && <p className="text-sm text-green-700 bg-green-50 border border-green-100 rounded-lg px-3 py-2">{result}</p>}
+
+      <Card>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-gray-500 uppercase tracking-wider border-b border-gray-100">
+                <th className="px-4 py-3">
+                  <input type="checkbox" checked={allChecked} onChange={toggleAll} disabled={rows.length === 0} />
+                </th>
+                <th className="px-4 py-3 font-semibold">Pelanggan</th>
+                <th className="px-4 py-3 font-semibold">Alasan</th>
+                <th className="px-4 py-3 font-semibold">Titik Billing → Tiket Terbaru</th>
+                <th className="px-4 py-3 font-semibold text-center">Tiket</th>
+                <th className="px-4 py-3 font-semibold">Terakhir</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map(r => (
+                <tr key={r.id} className="border-b border-gray-50 last:border-0 hover:bg-blue-50/60 transition-colors">
+                  <td className="px-4 py-3">
+                    <input type="checkbox" checked={checked.has(r.id)} onChange={() => toggle(r.id)} />
+                  </td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-gray-900">{r.name}</span>
+                      {r.billingTag && <Badge variant="info" className="text-[10px] px-1.5 py-0">{r.billingTag}</Badge>}
+                      <Badge variant={r.subscriptionStatus === 'On' ? 'success' : 'danger'} className="text-[10px] px-1.5 py-0">
+                        {r.subscriptionStatus || '-'}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-gray-500 mt-0.5 truncate max-w-xs">
+                      {[r.customerCode, r.phone, r.address].filter(Boolean).join(' • ')}
+                    </p>
+                  </td>
+                  <td className="px-4 py-3">
+                    {r.reason === 'empty'
+                      ? <Badge variant="warning" className="text-[10px] px-1.5 py-0">Kosong</Badge>
+                      : <Badge variant="danger" className="text-[10px] px-1.5 py-0">
+                          Jarak {r.distanceMeters != null ? (r.distanceMeters >= 1000 ? `${(r.distanceMeters / 1000).toFixed(1)} km` : `${r.distanceMeters} m`) : 'jauh'}
+                        </Badge>}
+                  </td>
+                  <td className="px-4 py-3">
+                    {r.currentPoint && (
+                      <a
+                        href={`https://www.google.com/maps?q=${r.currentPoint}`}
+                        target="_blank" rel="noopener noreferrer"
+                        className="text-gray-400 hover:underline block text-xs line-through"
+                      >
+                        {r.currentPoint}
+                      </a>
+                    )}
+                    <a
+                      href={`https://www.google.com/maps?q=${r.location}`}
+                      target="_blank" rel="noopener noreferrer"
+                      className="text-blue-600 hover:underline inline-flex items-center gap-1"
+                    >
+                      <MapPin className="w-3.5 h-3.5" />{r.location}
+                    </a>
+                  </td>
+                  <td className="px-4 py-3 text-center text-gray-600">
+                    {r.pointCount} titik / {r.ticketCount} tiket
+                  </td>
+                  <td className="px-4 py-3 text-gray-600">
+                    {r.lastTicketAt ? format(parseISO(r.lastTicketAt), 'd MMM yyyy') : '-'}
+                  </td>
+                </tr>
+              ))}
+              {!loading && rows.length === 0 && !error && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-gray-500">
+                    Tidak ada kandidat{tag ? ` untuk tag ${tag}` : ''}. Semua pelanggan yang punya titik tiket koordinat billingnya sudah dekat.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <p className="text-xs text-gray-400">
+        Maksimal 50 pelanggan per batch. Titik yang ditulis adalah titik tiket terbaru; periksa jaraknya sebelum sync.
+        Setiap penulisan tercatat di audit log.
+      </p>
     </div>
   );
 }
@@ -916,6 +1128,7 @@ function AppShell() {
     { id: 'export', label: 'Export', icon: Download, roles: ['admin', 'supervisor', 'superuser'] },
     { id: 'reports', label: 'Laporan', icon: CheckCircle2, roles: ['admin', 'supervisor', 'superuser'] },
     { id: 'problematic', label: 'Pelanggan Bermasalah', icon: AlertCircle, roles: ['admin', 'technician', 'supervisor', 'superuser'] },
+    { id: 'location_writeback', label: 'Sync Lokasi ke Billing', icon: MapPin, roles: ['admin', 'superuser'] },
     { id: 'users', label: 'User', icon: Users, roles: ['superuser'] },
     { id: 'logs', label: 'Log Aktivitas', icon: RefreshCw, roles: ['superuser'] },
     { id: 'settings', label: 'Pengaturan', icon: Settings, roles: ['superuser'] },
@@ -1052,6 +1265,11 @@ function AppShell() {
             {activeTab === 'problematic' && (
               <motion.div key="problematic" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
                 <ProblematicCustomersView />
+              </motion.div>
+            )}
+            {activeTab === 'location_writeback' && (
+              <motion.div key="location_writeback" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
+                <LocationWritebackView />
               </motion.div>
             )}
             {activeTab === 'users' && (

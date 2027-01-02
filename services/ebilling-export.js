@@ -31,7 +31,7 @@ const COLUMN_ALLOWLIST = {
 
 // eBilling pernah jalan di port 2053, lalu pindah ke 443 (2026-12-31 port
 // 2053 connection refused). Coba 443 dulu, fallback 2053 bila fetch gagal.
-const EBILLING_BASES = ["https://e.ebilling.id", "https://e.ebilling.id:2053"];
+const EBILLING_BASES = ["https://e.ebilling.id:2053", "https://e.ebilling.id"];
 let LOGIN_URL = `${EBILLING_BASES[0]}/billing/login.php`;
 let CUSTOMERS_PAGE_URL = `${EBILLING_BASES[0]}/billing/?page=data-warga`;
 
@@ -287,6 +287,16 @@ export async function checkCustomerCount({ account, username, password }) {
         redirect: "manual",
         signal: AbortSignal.timeout(30_000),
       });
+      // Port yang salah bisa balas 200 tanpa cookie sesi (halaman placeholder);
+      // anggap gagal dan coba base berikutnya.
+      const probe = new Map();
+      collectCookies(res.headers, probe);
+      if (probe.size === 0) {
+        await res.text().catch(() => "");
+        lastFetchError = new Error(`tidak ada cookie sesi dari ${base}`);
+        res = null;
+        continue;
+      }
       break;
     } catch (err) {
       lastFetchError = err;

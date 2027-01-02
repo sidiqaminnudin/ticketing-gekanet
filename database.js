@@ -271,9 +271,27 @@ function initSchema(db) {
     CREATE INDEX IF NOT EXISTS idx_customers_phone  ON customers (phone);
     CREATE INDEX IF NOT EXISTS idx_customers_code   ON customers (customer_code);
     CREATE INDEX IF NOT EXISTS idx_customers_source ON customers (billing_source_id);
+
+    -- Audit sync balik titik lokasi tiket → eBilling (hanya bila kosong).
+    CREATE TABLE IF NOT EXISTS location_writeback_log (
+      id            INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id   INTEGER NULL,
+      billing_tag   TEXT    NOT NULL,
+      ebilling_id   INTEGER NOT NULL,
+      old_value     TEXT    NULL DEFAULT NULL,
+      new_value     TEXT    NOT NULL,
+      ticket_ids    TEXT    NOT NULL DEFAULT '[]',
+      status        TEXT    NOT NULL,
+      message       TEXT    NOT NULL DEFAULT '',
+      actor         TEXT    NOT NULL DEFAULT 'System',
+      created_at    TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_writeback_log_created ON location_writeback_log (created_at DESC);
   `);
 
   ensureTicketColumns(db);
+  ensureCustomerColumns(db);
   normalizeExistingTimestamps(db);
   seedDefaults(db);
 }
@@ -335,6 +353,24 @@ function ensureTicketColumns(db) {
     CREATE INDEX IF NOT EXISTS idx_tickets_customer_id ON tickets (customer_id);
     CREATE INDEX IF NOT EXISTS idx_tickets_billing_tag ON tickets (billing_tag);
   `);
+}
+
+function ensureCustomerColumns(db) {
+  const existing = new Set(
+    db.prepare("PRAGMA table_info(customers)").all().map((c) => c.name)
+  );
+  const additions = [
+    // Hasil resolve link Maps di coordinates (untuk hitung jarak sync balik).
+    // coordinates_resolved_from = nilai coordinates asal; cache hanya dipakai
+    // bila masih sama dengan coordinates saat ini.
+    ["coordinates_resolved", "TEXT NULL DEFAULT NULL"],
+    ["coordinates_resolved_from", "TEXT NULL DEFAULT NULL"],
+  ];
+  for (const [col, def] of additions) {
+    if (!existing.has(col)) {
+      db.exec(`ALTER TABLE customers ADD COLUMN ${col} ${def}`);
+    }
+  }
 }
 
 function seedDefaults(db) {

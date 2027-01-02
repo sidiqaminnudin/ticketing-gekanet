@@ -15,10 +15,12 @@
  */
 
 import { Router, Response } from "express";
-import { requireAuth, AuthRequest } from "../middleware/auth.js";
+import { requireAuth, requireRole, AuthRequest } from "../middleware/auth.js";
 
 // @ts-ignore
 import db from "../../../database.js";
+// @ts-ignore
+import { findLocationCandidates, writebackLocations } from "../../../services/billing-writeback.js";
 
 const router = Router();
 
@@ -194,6 +196,76 @@ router.get("/problematic", requireAuth, async (req: AuthRequest, res: Response) 
     fail(res, 500, "Failed to fetch problematic customers.");
   }
 });
+
+// ─── Sync balik titik lokasi tiket → eBilling (admin/superuser) ─────────────
+// GET  /api/v1/customers/location-candidates?tag=<TAG>
+// POST /api/v1/customers/location-writeback  { customerIds: number[] }
+router.get(
+  "/location-candidates",
+  requireAuth,
+  requireRole(["admin", "superuser"]),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const tag = req.query.tag ? String(req.query.tag).trim().toUpperCase() : null;
+      const candidates = await findLocationCandidates(db, { tag });
+      ok(res, {
+        total: candidates.length,
+        candidates: candidates.map((c: any) => ({
+          id: c.id,
+          name: c.name,
+          customerCode: c.customerCode,
+          phone: c.phone,
+          address: c.address,
+          packageName: c.packageName,
+          subscriptionStatus: c.subscriptionStatus,
+          billingTag: c.billingTag,
+          location: c.location,
+          reason: c.reason,
+          currentPoint: c.currentPoint,
+          distanceMeters: c.distanceMeters,
+          pointCount: c.pointCount,
+          ticketCount: c.ticketCount,
+          lastTicketAt: c.lastTicketAt,
+        })),
+      });
+    } catch (err) {
+      console.error("[API] GET /customers/location-candidates error:", err);
+      fail(res, 500, "Gagal memuat kandidat sync lokasi.");
+    }
+  }
+);
+
+router.post(
+  "/location-writeback",
+  requireAuth,
+  requireRole(["admin", "superuser"]),
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const raw = Array.isArray(req.body?.customerIds) ? req.body.customerIds : [];
+      const customerIds = [...new Set(raw.map((v: unknown) => parseInt(String(v), 10)).filter((v: number) => Number.isFinite(v) && v > 0))];
+      if (customerIds.length === 0) {
+        fail(res, 400, "Pilih minimal satu pelanggan.");
+        return;
+      }
+      if (customerIds.length > 50) {
+        fail(res, 400, "Maksimal 50 pelanggan per batch.");
+        return;
+      }
+      const actor = req.user?.name || req.user?.username || "System";
+      const results = await writebackLocations(db, customerIds, { actor });
+      ok(res, {
+        total: results.length,
+        okCount: results.filter((r: any) => r.status === "ok").length,
+        errorCount: results.filter((r: any) => r.status === "error").length,
+        skippedCount: results.filter((r: any) => r.status === "skipped").length,
+        results,
+      });
+    } catch (err) {
+      console.error("[API] POST /customers/location-writeback error:", err);
+      fail(res, 500, "Sync balik lokasi gagal.");
+    }
+  }
+);
 
 // ─── GET /api/v1/customers/:id/history ────────────────────────────────────────
 router.get("/:id/history", requireAuth, async (req: AuthRequest, res: Response) => {
